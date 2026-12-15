@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::Theme;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, QuitMode, TitlebarOptions,
     WindowBounds, WindowOptions, px, size,
@@ -44,7 +44,6 @@ fn main() {
     }
 
     let start_minimized = cli_minimized || cfg.start_minimized;
-    let initial_dark = cfg.dark_mode;
 
     let running_manager = match RunningManager::start(cfg, cfg_path.clone()) {
         Ok(m) => m,
@@ -61,15 +60,10 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(
-                if initial_dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                },
-                None,
-                cx,
-            );
+            // Always run as a menubar-only agent on macOS (no Dock icon).
+            tray::set_macos_dock_visible(false);
+            // Follow the OS system light/dark appearance.
+            Theme::sync_system_appearance(None, cx);
 
             // Cleanly shut down the Tokio tunnel engine when quitting.
             let manager_on_quit = manager_slot.clone();
@@ -85,15 +79,12 @@ fn main() {
 
             let window_slot: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
 
-            // When the main window closes, clear the handle and return macOS to menubar-only mode.
+            // When the main window closes, clear the handle; app stays running in the tray.
             let window_slot_closed = window_slot.clone();
-            cx.on_window_closed(move |cx, closed_id| {
+            cx.on_window_closed(move |_cx, closed_id| {
                 let mut slot = window_slot_closed.borrow_mut();
                 if slot.is_some_and(|h| h.window_id() == closed_id) {
                     *slot = None;
-                }
-                if cx.windows().is_empty() {
-                    tray::set_macos_dock_visible(false);
                 }
             })
             .detach();
@@ -108,9 +99,7 @@ fn main() {
                 }
             };
 
-            if start_minimized && tray_controller.is_some() {
-                tray::set_macos_dock_visible(false);
-            } else {
+            if !start_minimized || tray_controller.is_none() {
                 show_or_open_window(
                     window_slot.clone(),
                     manager_handle.clone(),
@@ -232,14 +221,12 @@ fn show_or_open_window(
             })
             .is_ok();
         if activated {
-            tray::set_macos_dock_visible(true);
             cx.activate(true);
             return;
         }
         *window_slot.borrow_mut() = None;
     }
 
-    tray::set_macos_dock_visible(true);
     let bounds = Bounds::centered(None, size(px(960.0), px(680.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

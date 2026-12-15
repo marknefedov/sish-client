@@ -8,8 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme,
-    ThemeMode, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -294,6 +293,7 @@ pub struct SishAppView {
     log_filter_tunnel_id: Option<String>,
     copied_feedback: Option<(String, Instant)>,
     confirm_delete: Option<(String, Instant)>,
+    _appearance_sub: Subscription,
     _poll_task: Task<()>,
 }
 
@@ -305,12 +305,10 @@ impl SishAppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = manager.snapshot();
-        let initial_mode = if snapshot.config.dark_mode {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(initial_mode, Some(window), cx);
+        Theme::sync_system_appearance(Some(window), cx);
+        let appearance_sub = window.observe_window_appearance(|window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+        });
 
         let mut snapshot_rx = manager.snapshot_rx.clone();
         // Mark current snapshot as seen so the poll loop triggers on subsequent changes.
@@ -336,16 +334,7 @@ impl SishAppView {
                         let mut should_notify = false;
 
                         if let Some(snap) = new_snapshot {
-                            let prev_dark = view.snapshot.config.dark_mode;
                             view.snapshot = snap;
-                            if view.snapshot.config.dark_mode != prev_dark {
-                                let mode = if view.snapshot.config.dark_mode {
-                                    ThemeMode::Dark
-                                } else {
-                                    ThemeMode::Light
-                                };
-                                Theme::change(mode, None, cx);
-                            }
                             if let Some(filter_id) = &view.log_filter_tunnel_id
                                 && !view.snapshot.config.tunnels.iter().any(|t| &t.id == filter_id)
                             {
@@ -402,6 +391,7 @@ impl SishAppView {
             log_filter_tunnel_id: None,
             copied_feedback: None,
             confirm_delete: None,
+            _appearance_sub: appearance_sub,
             _poll_task: poll_task,
         }
     }
@@ -456,7 +446,6 @@ impl SishAppView {
         let theme = cx.theme();
         let (connected, enabled) = self.snapshot.counts();
         let overall = self.snapshot.overall_status();
-        let dark_mode = self.snapshot.config.dark_mode;
         let auto_launch = self.snapshot.config.auto_launch;
 
         let (status_dot, status_label) = match overall {
@@ -574,36 +563,6 @@ impl SishAppView {
                             })),
                     )
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_1())
-                    .child(
-                        Button::new("theme-toggle")
-                            .ghost()
-                            .small()
-                            .icon(if dark_mode {
-                                IconName::Sun
-                            } else {
-                                IconName::Moon
-                            })
-                            .tooltip(if dark_mode {
-                                "Switch to Light Theme"
-                            } else {
-                                "Switch to Dark Theme"
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let next_dark = !this.snapshot.config.dark_mode;
-                                let mode = if next_dark {
-                                    ThemeMode::Dark
-                                } else {
-                                    ThemeMode::Light
-                                };
-                                Theme::change(mode, Some(window), cx);
-                                this.manager.send(ManagerCommand::UpdateAppSettings {
-                                    auto_launch: None,
-                                    dark_mode: Some(next_dark),
-                                    start_minimized: None,
-                                });
-                                cx.notify();
-                            })),
-                    )
                     .child(
                         Button::new("reconnect-all")
                             .ghost()
