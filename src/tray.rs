@@ -460,30 +460,25 @@ fn sdf_tunnel_arrows(x: f32, y: f32) -> f32 {
         - STROKE_R
 }
 
-/// Shows or hides the macOS Dock icon by switching `NSApplicationActivationPolicy`
-/// between `Regular` (visible) and `Accessory` (menubar-only). No-op on other platforms.
+/// Hides the macOS Dock icon by switching `NSApplicationActivationPolicy` to `Accessory`
+/// (menubar-only agent). No-op on other platforms.
 #[cfg(target_os = "macos")]
-pub fn set_macos_dock_visible(visible: bool) {
+pub fn hide_macos_dock_icon() {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     #[allow(deprecated)]
     use objc2_foundation::MainThreadMarker;
 
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
-        let policy = if visible {
-            NSApplicationActivationPolicy::Regular
-        } else {
-            NSApplicationActivationPolicy::Accessory
-        };
-        let _ = app.setActivationPolicy(policy);
+        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     } else {
-        tracing::warn!("set_macos_dock_visible called off the main thread");
+        tracing::warn!("hide_macos_dock_icon called off the main thread");
     }
 }
 
-/// Shows or hides the macOS Dock icon. No-op on non-macOS platforms.
+/// Hides the macOS Dock icon. No-op on non-macOS platforms.
 #[cfg(not(target_os = "macos"))]
-pub fn set_macos_dock_visible(_visible: bool) {}
+pub fn hide_macos_dock_icon() {}
 
 #[cfg(test)]
 mod tests {
@@ -498,7 +493,7 @@ mod tests {
         tunnel.subdomain = "t3-win".into();
         tunnel.enabled = true;
 
-        let mut rt = TunnelRuntime::new("t1", true);
+        let mut rt = TunnelRuntime::new(true);
         rt.phase = TunnelPhase::Connected;
 
         let mut runtimes = HashMap::new();
@@ -621,8 +616,7 @@ mod tests {
         // Ensure cross-platform helper compiles and runs cleanly on non-macOS hosts.
         #[cfg(not(target_os = "macos"))]
         {
-            set_macos_dock_visible(true);
-            set_macos_dock_visible(false);
+            hide_macos_dock_icon();
         }
     }
 }

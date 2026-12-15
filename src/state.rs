@@ -36,8 +36,6 @@ impl TunnelPhase {
 
 #[derive(Debug, Clone)]
 pub struct TunnelRuntime {
-    #[allow(dead_code)]
-    pub id: String,
     pub phase: TunnelPhase,
     pub connected_since: Option<DateTime<Utc>>,
     pub active_connections: usize,
@@ -50,9 +48,8 @@ pub struct TunnelRuntime {
 }
 
 impl TunnelRuntime {
-    pub fn new(id: impl Into<String>, enabled: bool) -> Self {
+    pub fn new(enabled: bool) -> Self {
         Self {
-            id: id.into(),
             phase: if enabled {
                 TunnelPhase::Connecting
             } else {
@@ -191,7 +188,7 @@ impl AppSnapshot {
 
 #[derive(Debug, Clone)]
 pub enum ManagerCommand {
-    UpsertTunnel(TunnelConfig),
+    UpsertTunnel(Box<TunnelConfig>),
     DeleteTunnel(String),
     SetTunnelEnabled {
         id: String,
@@ -199,11 +196,8 @@ pub enum ManagerCommand {
     },
     ReconnectTunnel(String),
     ReconnectAll,
-    #[allow(dead_code)]
-    StopAll,
     UpdateAppSettings {
         auto_launch: Option<bool>,
-        dark_mode: Option<bool>,
         start_minimized: Option<bool>,
     },
     ClearLogs,

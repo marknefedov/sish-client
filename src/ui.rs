@@ -328,7 +328,7 @@ impl SishAppView {
                     None
                 };
 
-                let is_second_tick = tick % 5 == 0;
+                let is_second_tick = tick.is_multiple_of(5);
                 if new_snapshot.is_some() || is_second_tick {
                     let updated = this.update(cx, |view, cx| {
                         let mut should_notify = false;
@@ -413,7 +413,7 @@ impl SishAppView {
         };
         match editor.build_config(cx) {
             Ok(cfg) => {
-                self.manager.send(ManagerCommand::UpsertTunnel(cfg));
+                self.manager.send(ManagerCommand::UpsertTunnel(Box::new(cfg)));
                 self.editing = None;
                 cx.notify();
             }
@@ -556,7 +556,6 @@ impl SishAppView {
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.manager.send(ManagerCommand::UpdateAppSettings {
                                     auto_launch: Some(*checked),
-                                    dark_mode: None,
                                     start_minimized: None,
                                 });
                                 cx.notify();

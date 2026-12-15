@@ -107,7 +107,7 @@ fn is_sleep_wake_jump(last_tick: SystemTime, now: SystemTime, threshold: Duratio
 fn build_initial_runtimes(config: &AppConfig) -> HashMap<String, TunnelRuntime> {
     let mut map = HashMap::with_capacity(config.tunnels.len());
     for t in &config.tunnels {
-        let mut rt = TunnelRuntime::new(&t.id, t.enabled);
+        let mut rt = TunnelRuntime::new(t.enabled);
         if t.enabled && t.trigger_mode == TriggerMode::OnLocalPort {
             rt.phase = TunnelPhase::WaitingForPort;
         }
@@ -248,6 +248,7 @@ impl TunnelManager {
     ) {
         match cmd {
             ManagerCommand::UpsertTunnel(cfg) => {
+                let cfg = *cfg;
                 if let Err(err) = cfg.validate() {
                     self.push_log(
                         Some(cfg.id.clone()),
@@ -271,7 +272,7 @@ impl TunnelManager {
 
                 self.runtimes
                     .entry(id.clone())
-                    .or_insert_with(|| TunnelRuntime::new(&id, enabled));
+                    .or_insert_with(|| TunnelRuntime::new(enabled));
 
                 self.persist_config();
                 self.push_log(
@@ -366,30 +367,12 @@ impl TunnelManager {
                 self.publish_snapshot();
             }
 
-            ManagerCommand::StopAll => {
-                let ids: Vec<String> = self.config.tunnels.iter().map(|t| t.id.clone()).collect();
-                for tunnel in &mut self.config.tunnels {
-                    tunnel.enabled = false;
-                }
-                for id in &ids {
-                    self.stop_worker(id);
-                    self.mark_runtime_disabled(id);
-                }
-                self.persist_config();
-                self.push_log(None, "System", LogLevel::Info, "Stopped all tunnels");
-                self.publish_snapshot();
-            }
-
             ManagerCommand::UpdateAppSettings {
                 auto_launch,
-                dark_mode,
                 start_minimized,
             } => {
                 if let Some(val) = auto_launch {
                     self.config.auto_launch = val;
-                }
-                if let Some(val) = dark_mode {
-                    self.config.dark_mode = val;
                 }
                 if let Some(val) = start_minimized {
                     self.config.start_minimized = val;
@@ -447,7 +430,7 @@ impl TunnelManager {
                 let rt = self
                     .runtimes
                     .entry(tunnel_id.clone())
-                    .or_insert_with(|| TunnelRuntime::new(&tunnel_id, true));
+                    .or_insert_with(|| TunnelRuntime::new(true));
                 rt.phase = phase;
                 rt.connected_since = connected_since;
                 rt.local_port_open = local_port_open;
@@ -510,7 +493,7 @@ impl TunnelManager {
         let rt = self
             .runtimes
             .entry(cfg.id.clone())
-            .or_insert_with(|| TunnelRuntime::new(&cfg.id, true));
+            .or_insert_with(|| TunnelRuntime::new(true));
         rt.phase = if cfg.trigger_mode == TriggerMode::OnLocalPort {
             TunnelPhase::WaitingForPort
         } else {
@@ -568,7 +551,7 @@ impl TunnelManager {
         let rt = self
             .runtimes
             .entry(id.to_string())
-            .or_insert_with(|| TunnelRuntime::new(id, false));
+            .or_insert_with(|| TunnelRuntime::new(false));
         rt.phase = TunnelPhase::Disabled;
         rt.connected_since = None;
         rt.assigned_port = None;
@@ -1174,7 +1157,7 @@ mod tests {
         tunnel.enabled = false;
         let tunnel_id = tunnel.id.clone();
 
-        handle.send(ManagerCommand::UpsertTunnel(tunnel.clone()));
+        handle.send(ManagerCommand::UpsertTunnel(Box::new(tunnel.clone())));
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {
             s.config.tunnels.iter().any(|t| t.id == tunnel_id)
         })
@@ -1195,15 +1178,13 @@ mod tests {
         // 2. Update app settings
         handle.send(ManagerCommand::UpdateAppSettings {
             auto_launch: Some(true),
-            dark_mode: Some(false),
             start_minimized: Some(true),
         });
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {
-            s.config.auto_launch && !s.config.dark_mode && s.config.start_minimized
+            s.config.auto_launch && s.config.start_minimized
         })
         .await;
         assert!(snap.config.auto_launch);
-        assert!(!snap.config.dark_mode);
         assert!(snap.config.start_minimized);
 
         // 3. Reset known host

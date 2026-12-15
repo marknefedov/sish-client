@@ -350,11 +350,12 @@ pub async fn run_ssh_tunnel(
         return Ok(());
     }
 
-    let mut ssh_config = SshConfig::default();
-    ssh_config.keepalive_interval = Some(Duration::from_secs(cfg.keepalive_interval_secs.max(5)));
-    ssh_config.keepalive_max = cfg.keepalive_max.max(1);
-    ssh_config.nodelay = true;
-    let ssh_config = Arc::new(ssh_config);
+    let ssh_config = Arc::new(SshConfig {
+        keepalive_interval: Some(Duration::from_secs(cfg.keepalive_interval_secs.max(5))),
+        keepalive_max: cfg.keepalive_max.max(1),
+        nodelay: true,
+        ..Default::default()
+    });
 
     let server_addr = cfg.server_addr();
     let host_key_error: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));

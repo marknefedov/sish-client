@@ -61,7 +61,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             // Always run as a menubar-only agent on macOS (no Dock icon).
-            tray::set_macos_dock_visible(false);
+            tray::hide_macos_dock_icon();
             // Follow the OS system light/dark appearance.
             Theme::sync_system_appearance(None, cx);
 
@@ -247,7 +247,7 @@ fn show_or_open_window(
 
     cx.spawn(async move |cx| {
         if let Ok((handle, _view)) = open_task.await {
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 *slot_for_task.borrow_mut() = Some(handle);
                 cx.activate(true);
             });
