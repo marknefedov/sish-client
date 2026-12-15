@@ -23,12 +23,20 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Setup mr-boxington cache
+        uses: jdx/mr-boxington-action@v1
+        with:
+          backend: github
+          save-on-pull-request: "true"
+
+      - name: Clippy lints
+        run: mbx clippy --all-targets --locked -- -D warnings
 
       - name: Run unit tests
-        run: cargo test --locked
+        run: mbx test --locked
 
       - name: Check release build
-        run: cargo check --release --locked
+        run: mbx check --release --locked

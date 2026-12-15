@@ -30,14 +30,17 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Setup mr-boxington cache
+        uses: jdx/mr-boxington-action@v1
+        with:
+          backend: github
+          save-on-workflow-dispatch: "true"
 
       - name: Run unit tests
-        run: cargo test --locked
+        run: mbx test --locked
 
       - name: Build release binary (Windows x64)
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        run: mbx build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Package Windows x64 installer (Inno Setup) and portable zip
         shell: pwsh
@@ -90,14 +93,17 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Setup mr-boxington cache
+        uses: jdx/mr-boxington-action@v1
+        with:
+          backend: github
+          save-on-workflow-dispatch: "true"
 
       - name: Run unit tests
-        run: cargo test --locked
+        run: mbx test --locked
 
       - name: Build release binary (macOS ARM64)
-        run: cargo build --release --locked --target aarch64-apple-darwin
+        run: mbx build --release --locked --target aarch64-apple-darwin
 
       - name: Package macOS .app with Sparkle 2, .zip, .dmg, and appcast.xml
         shell: bash
