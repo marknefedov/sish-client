@@ -39,20 +39,42 @@ jobs:
       - name: Build release binary (Windows x64)
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Package Windows x64 artifacts
+      - name: Package Windows x64 installer (Inno Setup) and portable zip
         shell: pwsh
         run: |
+          $tag = "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.1" }
+
           New-Item -ItemType Directory -Force dist/pkg | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/sish-client.exe dist/sish-client-windows-x64.exe
           Copy-Item target/x86_64-pc-windows-msvc/release/sish-client.exe dist/pkg/sish-client.exe
+          Copy-Item assets/icon.ico dist/pkg/icon.ico
           Copy-Item README.md dist/pkg/README.md
           Compress-Archive -Path dist/pkg/* -DestinationPath dist/sish-client-windows-x64.zip -Force
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $isccPath = $defaultIscc
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = $defaultIscc
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+
+          & $isccPath "/DMyAppVersion=$version" "packaging\windows\sish-client.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: |
+            dist/sish-client-windows-x64-setup.exe
             dist/sish-client-windows-x64.zip
             dist/sish-client-windows-x64.exe
 

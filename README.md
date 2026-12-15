@@ -44,8 +44,11 @@
 Download prebuilt binaries from [**GitHub Releases**](https://github.com/marknefedov/sish-client/releases/latest):
 
 ### Windows (x64)
-- Download `sish-client-windows-x64.zip` (or standalone `sish-client-windows-x64.exe`).
-- Run `sish-client.exe`.
+- **Installer (recommended, winget / Chocolatey compatible):** download and run `sish-client-windows-x64-setup.exe`.
+  - Installs to `%LOCALAPPDATA%\Programs\sish-client` (per-user, no UAC) or `C:\Program Files\sish-client` (`/ALLUSERS`).
+  - Registers in Installed Apps with clean uninstaller, Start Menu shortcut, and optional login autostart.
+  - Silent install flags: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER` (or `/ALLUSERS`).
+- **Portable / Scoop:** download `sish-client-windows-x64.zip` (a ready-to-use Scoop manifest with `autoupdate` is included in [`packaging/scoop/sish-client.json`](packaging/scoop/sish-client.json)).
 
 ### macOS (Apple Silicon / ARM64)
 - Download `sish-client-macos-arm64.dmg` (or `sish-client-macos-arm64.zip`) and drag **`sish-client.app`** to `/Applications`.
