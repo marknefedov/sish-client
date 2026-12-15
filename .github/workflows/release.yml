@@ -99,20 +99,31 @@ jobs:
       - name: Build release binary (macOS ARM64)
         run: cargo build --release --locked --target aarch64-apple-darwin
 
-      - name: Package macOS .app, .zip, and .dmg
+      - name: Package macOS .app with Sparkle 2, .zip, .dmg, and appcast.xml
         shell: bash
+        env:
+          SPARKLE_EDDSA_KEY: ${{ secrets.SPARKLE_EDDSA_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: "9ePOxPJr1c2sCkDqHJLkRdBAYeMovE5WqoWj2Kgn9QE="
+          SPARKLE_VERSION: "2.11.0"
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME#v}"
+          TAG_RAW="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-            TAG="${TAG#v}"
+            TAG_RAW="${{ github.event.inputs.tag }}"
           fi
-          VERSION="${TAG:-0.1.0}"
+          VERSION="${TAG_RAW#v}"
+          VERSION="${VERSION:-0.2.0}"
+          TAG="v${VERSION}"
 
-          mkdir -p dist "dist/sish-client.app/Contents/MacOS" "dist/sish-client.app/Contents/Resources"
+          # Download official Sparkle 2 framework & signing tools
+          mkdir -p dist/sparkle
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" -o dist/sparkle/Sparkle.tar.xz
+          tar -xf dist/sparkle/Sparkle.tar.xz -C dist/sparkle
+
+          mkdir -p dist "dist/sish-client.app/Contents/MacOS" "dist/sish-client.app/Contents/Resources" "dist/sish-client.app/Contents/Frameworks"
           cp target/aarch64-apple-darwin/release/sish-client "dist/sish-client.app/Contents/MacOS/sish-client"
           chmod +x "dist/sish-client.app/Contents/MacOS/sish-client"
+          cp -R dist/sparkle/Sparkle.framework "dist/sish-client.app/Contents/Frameworks/Sparkle.framework"
 
           if [[ -f assets/icon.png ]]; then
             mkdir -p dist/AppIcon.iconset
@@ -152,17 +163,57 @@ jobs:
             <true/>
             <key>LSMinimumSystemVersion</key>
             <string>14.0</string>
+            <key>SUFeedURL</key>
+            <string>https://github.com/marknefedov/sish-client/releases/latest/download/appcast.xml</string>
+            <key>SUPublicEDKey</key>
+            <string>${SPARKLE_PUBLIC_ED_KEY}</string>
+            <key>SUEnableAutomaticChecks</key>
+            <true/>
           </dict>
           </plist>
           EOF
 
           codesign --force --deep --sign - "dist/sish-client.app"
-          ditto -c -k --keepParent "dist/sish-client.app" "dist/sish-client-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "dist/sish-client.app" "dist/sish-client-macos-arm64.zip"
 
           mkdir -p dist/dmg-stage
           cp -R "dist/sish-client.app" dist/dmg-stage/
           ln -s /Applications dist/dmg-stage/Applications
           hdiutil create -volname "sish-client" -srcfolder dist/dmg-stage -ov -format UDZO "dist/sish-client-macos-arm64.dmg"
+
+          # Sign the .zip with Sparkle EdDSA and generate appcast.xml
+          if [[ -n "${SPARKLE_EDDSA_KEY:-}" ]]; then
+            SIGN_OUT=$(printf '%s\n' "${SPARKLE_EDDSA_KEY}" | dist/sparkle/bin/sign_update --ed-key-file - "dist/sish-client-macos-arm64.zip")
+            ED_SIG=$(echo "${SIGN_OUT}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+            ZIP_LEN=$(stat -f%z "dist/sish-client-macos-arm64.zip")
+            PUB_DATE=$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")
+
+            cat > "dist/appcast.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <channel>
+              <title>sish-client Updates</title>
+              <link>https://github.com/marknefedov/sish-client/releases</link>
+              <description>Latest macOS releases of sish-client</description>
+              <language>en</language>
+              <item>
+                <title>Version ${VERSION}</title>
+                <pubDate>${PUB_DATE}</pubDate>
+                <sparkle:version>${VERSION}</sparkle:version>
+                <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <link>https://github.com/marknefedov/sish-client/releases/tag/${TAG}</link>
+                <enclosure
+                  url="https://github.com/marknefedov/sish-client/releases/download/${TAG}/sish-client-macos-arm64.zip"
+                  length="${ZIP_LEN}"
+                  type="application/octet-stream"
+                  sparkle:edSignature="${ED_SIG}" />
+              </item>
+            </channel>
+          </rss>
+          EOF
+            echo "Generated Sparkle appcast.xml for ${TAG} (length=${ZIP_LEN})"
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -171,6 +222,7 @@ jobs:
           path: |
             dist/sish-client-macos-arm64.zip
             dist/sish-client-macos-arm64.dmg
+            dist/appcast.xml
 
   publish-release:
     name: Publish GitHub Release

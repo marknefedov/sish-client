@@ -1,4 +1,5 @@
 use crate::config::{AppConfig, TunnelConfig};
+use crate::updater::UpdateStatus;
 use chrono::{DateTime, Local, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -129,6 +130,8 @@ pub struct AppSnapshot {
     pub config: AppConfig,
     pub runtimes: HashMap<String, TunnelRuntime>,
     pub logs: Vec<LogEntry>,
+    pub update_status: UpdateStatus,
+    pub quit_requested: bool,
 }
 
 impl AppSnapshot {
@@ -202,6 +205,9 @@ pub enum ManagerCommand {
     },
     ClearLogs,
     ResetKnownHost(String),
+    CheckForUpdates,
+    InstallUpdate,
+    SetSparkleManaged(bool),
     Shutdown,
 }
 

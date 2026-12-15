@@ -191,6 +191,8 @@ pub struct AppConfig {
     pub start_minimized: bool,
     #[serde(default)]
     pub auto_launch: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     /// TOFU known host keys: `"host:port" -> "<alg> <base64-pubkey>"`.
     #[serde(default)]
     pub known_hosts: HashMap<String, String>,
@@ -203,6 +205,7 @@ impl Default for AppConfig {
         Self {
             start_minimized: false,
             auto_launch: false,
+            auto_update: true,
             known_hosts: HashMap::new(),
             tunnels: vec![TunnelConfig::example_t3_preset()],
         }

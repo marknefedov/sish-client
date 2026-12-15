@@ -1,4 +1,5 @@
 use crate::state::{AppSnapshot, OverallStatus, TunnelPhase};
+use crate::updater::UpdateStatus;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -7,6 +8,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 const ICON_SIZE: u32 = 32;
 const MENU_ID_SHOW: &str = "show_window";
 const MENU_ID_RECONNECT_ALL: &str = "reconnect_all";
+const MENU_ID_CHECK_UPDATES: &str = "check_updates";
+const MENU_ID_INSTALL_UPDATE: &str = "install_update";
 const MENU_ID_QUIT: &str = "quit";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +19,8 @@ pub enum TrayAction {
     OpenUrl(String),
     CopyUrl(String),
     ReconnectAll,
+    CheckForUpdates,
+    InstallUpdate,
     Quit,
 }
 
@@ -65,6 +70,7 @@ struct TunnelMenuFingerprint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MenuFingerprint {
     summary: String,
+    update_status: UpdateStatus,
     tunnels: Vec<TunnelMenuFingerprint>,
 }
 
@@ -90,7 +96,11 @@ impl MenuFingerprint {
                 }
             })
             .collect();
-        Self { summary, tunnels }
+        Self {
+            summary,
+            update_status: snapshot.update_status.clone(),
+            tunnels,
+        }
     }
 }
 
@@ -295,6 +305,36 @@ fn build_menu(snapshot: &AppSnapshot) -> Result<(Menu, HashMap<String, TrayActio
     actions.insert(MENU_ID_RECONNECT_ALL.to_string(), TrayAction::ReconnectAll);
     menu.append(&show_item)?;
     menu.append(&reconnect_item)?;
+
+    match &snapshot.update_status {
+        UpdateStatus::Available(upd) => {
+            let item = MenuItem::with_id(
+                MENU_ID_INSTALL_UPDATE,
+                format!("Install Update (v{})", upd.version),
+                true,
+                None,
+            );
+            actions.insert(MENU_ID_INSTALL_UPDATE.to_string(), TrayAction::InstallUpdate);
+            menu.append(&item)?;
+        }
+        UpdateStatus::Disabled(reason) => {
+            let item = MenuItem::new(format!("Updates: {reason}"), false, None);
+            menu.append(&item)?;
+        }
+        UpdateStatus::Checking => {
+            let item = MenuItem::new("Checking for updates...", false, None);
+            menu.append(&item)?;
+        }
+        UpdateStatus::Downloading(ver) => {
+            let item = MenuItem::new(format!("Downloading v{ver}..."), false, None);
+            menu.append(&item)?;
+        }
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::SparkleManaged | UpdateStatus::Error(_) => {
+            let item = MenuItem::with_id(MENU_ID_CHECK_UPDATES, "Check for Updates...", true, None);
+            actions.insert(MENU_ID_CHECK_UPDATES.to_string(), TrayAction::CheckForUpdates);
+            menu.append(&item)?;
+        }
+    }
 
     menu.append(&PredefinedMenuItem::separator())?;
 
@@ -506,6 +546,8 @@ mod tests {
             },
             runtimes,
             logs: Vec::new(),
+            update_status: UpdateStatus::Idle,
+            quit_requested: false,
         }
     }
 

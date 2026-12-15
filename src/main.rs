@@ -7,6 +7,7 @@ mod ssh;
 mod state;
 mod tray;
 mod ui;
+mod updater;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use crate::manager::RunningManager;
 use crate::state::{ManagerCommand, ManagerHandle};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::SishAppView;
+use crate::updater::{SparkleController, detect_auto_update_disabled};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -91,6 +93,23 @@ fn main() {
 
             // Create the OS tray / menubar icon on the main thread.
             let initial_snapshot = manager_handle.snapshot();
+            let auto_update_disabled = detect_auto_update_disabled(
+                initial_snapshot.config.auto_update,
+                cfg_path.parent(),
+            )
+            .is_some();
+
+            // Initialize Sparkle 2 on macOS when bundled inside sish-client.app.
+            let sparkle_controller = if auto_update_disabled {
+                None
+            } else {
+                let ctrl = SparkleController::try_init(true);
+                if ctrl.is_some() {
+                    manager_handle.send(ManagerCommand::SetSparkleManaged(true));
+                }
+                ctrl
+            };
+
             let tray_controller = match TrayController::new(&initial_snapshot) {
                 Ok(t) => Some(t),
                 Err(err) => {
@@ -117,6 +136,7 @@ fn main() {
 
             cx.spawn(async move |cx| {
                 let mut tray = tray_controller;
+                let sparkle = sparkle_controller;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(100))
@@ -150,6 +170,10 @@ fn main() {
                         }
                     }
 
+                    let manager_requested_quit = latest_snap
+                        .as_ref()
+                        .is_some_and(|s| s.quit_requested);
+
                     if actions.is_empty() && !snap_changed {
                         continue;
                     }
@@ -158,8 +182,12 @@ fn main() {
                     let cfg_path = cfg_path_for_loop.clone();
                     let win_slot = window_slot_for_loop.clone();
 
-                    let mut quit_requested = false;
+                    let mut quit_requested = manager_requested_quit;
                     cx.update(|cx| {
+                        if manager_requested_quit {
+                            cx.quit();
+                            return;
+                        }
                         for action in actions {
                             match action {
                                 TrayAction::ShowWindow => {
@@ -189,6 +217,16 @@ fn main() {
                                 }
                                 TrayAction::ReconnectAll => {
                                     handle.send(ManagerCommand::ReconnectAll);
+                                }
+                                TrayAction::CheckForUpdates => {
+                                    if let Some(ref sp) = sparkle {
+                                        sp.check_for_updates();
+                                    } else {
+                                        handle.send(ManagerCommand::CheckForUpdates);
+                                    }
+                                }
+                                TrayAction::InstallUpdate => {
+                                    handle.send(ManagerCommand::InstallUpdate);
                                 }
                                 TrayAction::Quit => {
                                     quit_requested = true;

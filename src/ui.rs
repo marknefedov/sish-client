@@ -22,6 +22,7 @@ use crate::state::{
     AppSnapshot, LogEntry, LogLevel, ManagerCommand, ManagerHandle, OverallStatus, TunnelPhase,
     TunnelRuntime, format_bytes,
 };
+use crate::updater::{CURRENT_VERSION, UpdateStatus};
 
 const COPIED_CONFIG_KEY: &str = "__config_path__";
 
@@ -547,6 +548,42 @@ impl SishAppView {
                     .items_center()
                     .gap_2()
                     .flex_shrink_0()
+                    .when_some(
+                        match &self.snapshot.update_status {
+                            UpdateStatus::Available(upd) => Some(upd.version.clone()),
+                            _ => None,
+                        },
+                        |el, version| {
+                            el.child(
+                                Button::new("install-update-btn")
+                                    .secondary()
+                                    .small()
+                                    .label(format!("Update v{version}"))
+                                    .tooltip("Download, verify SHA-256, and install update")
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        this.manager.send(ManagerCommand::InstallUpdate);
+                                    })),
+                            )
+                        },
+                    )
+                    .when_some(
+                        match &self.snapshot.update_status {
+                            UpdateStatus::Downloading(ver) => Some(ver.clone()),
+                            _ => None,
+                        },
+                        |el, ver| {
+                            el.child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("Updating v{ver}...")),
+                            )
+                        },
+                    )
                     .child(
                         Switch::new("autostart-switch")
                             .small()
@@ -1631,10 +1668,28 @@ impl SishAppView {
                     ),
             )
             .child(
-                div()
+                h_flex()
+                    .items_center()
+                    .gap_3()
                     .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child("Closing this window minimizes to the system tray."),
+                    .when_some(
+                        match &self.snapshot.update_status {
+                            UpdateStatus::Disabled(reason) => Some(reason.clone()),
+                            _ => None,
+                        },
+                        |el, reason| {
+                            el.child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .child(format!("Updates off ({reason})")),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(format!("v{CURRENT_VERSION} · Minimizes to tray on close")),
+                    ),
             )
     }
 }

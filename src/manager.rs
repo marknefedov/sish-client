@@ -3,6 +3,9 @@ use crate::ssh::{SshTunnelError, TrafficCounters, TunnelEvent, run_ssh_tunnel};
 use crate::state::{
     AppSnapshot, LogEntry, LogLevel, ManagerCommand, ManagerHandle, TunnelPhase, TunnelRuntime,
 };
+use crate::updater::{
+    UpdateStatus, check_github_release, detect_auto_update_disabled, download_and_install_update,
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use std::collections::{HashMap, VecDeque};
@@ -19,6 +22,8 @@ const MAX_BACKOFF_SECS: u64 = 30;
 const STABLE_SESSION_RESET_SECS: u64 = 30;
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const STATS_SYNC_INTERVAL: Duration = Duration::from_secs(1);
+const UPDATE_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(10);
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60 * 24);
 
 /// Owns the Tokio background runtime and exposes the cloneable `ManagerHandle`
 /// for the UI and system tray to send commands and observe snapshots.
@@ -59,14 +64,27 @@ pub fn spawn_manager_in_current_runtime(
 ) -> (ManagerHandle, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let initial_runtimes = build_initial_runtimes(&config);
+    let initial_update_status =
+        match detect_auto_update_disabled(config.auto_update, config_path.parent()) {
+            Some(reason) => UpdateStatus::Disabled(reason.description()),
+            None => UpdateStatus::Idle,
+        };
     let initial_snapshot = Arc::new(AppSnapshot {
         config: config.clone(),
         runtimes: initial_runtimes.clone(),
         logs: Vec::new(),
+        update_status: initial_update_status.clone(),
+        quit_requested: false,
     });
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
 
-    let manager = TunnelManager::new(config, config_path, initial_runtimes, snapshot_tx);
+    let manager = TunnelManager::new(
+        config,
+        config_path,
+        initial_runtimes,
+        initial_update_status,
+        snapshot_tx,
+    );
     let join = tokio::spawn(manager.run(cmd_rx));
 
     let handle = ManagerHandle {
@@ -142,6 +160,8 @@ enum WorkerEvent {
         level: LogLevel,
         message: String,
     },
+    UpdateStatus(UpdateStatus),
+    RequestQuit,
 }
 
 struct TunnelManager {
@@ -152,6 +172,9 @@ struct TunnelManager {
     counters: HashMap<String, Arc<TrafficCounters>>,
     runtimes: HashMap<String, TunnelRuntime>,
     logs: VecDeque<LogEntry>,
+    update_status: UpdateStatus,
+    sparkle_managed: bool,
+    quit_requested: bool,
     snapshot_tx: watch::Sender<Arc<AppSnapshot>>,
     next_generation: u64,
 }
@@ -161,6 +184,7 @@ impl TunnelManager {
         config: AppConfig,
         config_path: PathBuf,
         runtimes: HashMap<String, TunnelRuntime>,
+        update_status: UpdateStatus,
         snapshot_tx: watch::Sender<Arc<AppSnapshot>>,
     ) -> Self {
         let known_hosts = Arc::new(Mutex::new(config.known_hosts.clone()));
@@ -172,6 +196,9 @@ impl TunnelManager {
             counters: HashMap::new(),
             runtimes,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            update_status,
+            sparkle_managed: false,
+            quit_requested: false,
             snapshot_tx,
             next_generation: 1,
         }
@@ -200,12 +227,27 @@ impl TunnelManager {
         for id in initial_ids {
             self.start_worker(&id, &worker_tx);
         }
+        if let UpdateStatus::Disabled(ref reason) = self.update_status {
+            self.push_log(
+                None,
+                "Updater",
+                LogLevel::Info,
+                format!("Automatic updates disabled ({reason})"),
+            );
+        }
+
         self.publish_snapshot();
 
         let mut stats_interval = tokio::time::interval(STATS_SYNC_INTERVAL);
         stats_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Consume immediate first tick
         stats_interval.tick().await;
+
+        let mut update_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + UPDATE_CHECK_INITIAL_DELAY,
+            UPDATE_CHECK_INTERVAL,
+        );
+        update_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -235,6 +277,18 @@ impl TunnelManager {
                 _ = stats_interval.tick() => {
                     if self.sync_traffic_counters() {
                         self.publish_snapshot();
+                    }
+                }
+                _ = update_interval.tick() => {
+                    if !self.sparkle_managed
+                        && !matches!(
+                            self.update_status,
+                            UpdateStatus::Disabled(_)
+                                | UpdateStatus::Checking
+                                | UpdateStatus::Downloading(_)
+                        )
+                    {
+                        self.spawn_update_check(&worker_tx, false);
                     }
                 }
             }
@@ -402,6 +456,89 @@ impl TunnelManager {
                 self.publish_snapshot();
             }
 
+            ManagerCommand::SetSparkleManaged(managed) => {
+                self.sparkle_managed = managed;
+                if managed && !matches!(self.update_status, UpdateStatus::Disabled(_)) {
+                    self.update_status = UpdateStatus::SparkleManaged;
+                    self.push_log(
+                        None,
+                        "Updater",
+                        LogLevel::Info,
+                        "macOS Sparkle 2 auto-updater active",
+                    );
+                    self.publish_snapshot();
+                }
+            }
+
+            ManagerCommand::CheckForUpdates => {
+                if self.sparkle_managed {
+                    return;
+                }
+                if let UpdateStatus::Disabled(ref reason) = self.update_status {
+                    let msg = format!("Update check skipped ({reason})");
+                    self.push_log(None, "Updater", LogLevel::Info, msg);
+                    self.publish_snapshot();
+                    return;
+                }
+                self.spawn_update_check(worker_tx, true);
+            }
+
+            ManagerCommand::InstallUpdate => {
+                let UpdateStatus::Available(update) = self.update_status.clone() else {
+                    return;
+                };
+                self.update_status = UpdateStatus::Downloading(update.version.clone());
+                self.push_log(
+                    None,
+                    "Updater",
+                    LogLevel::Info,
+                    format!("Downloading update v{}...", update.version),
+                );
+                self.publish_snapshot();
+
+                let tx = worker_tx.clone();
+                tokio::spawn(async move {
+                    match download_and_install_update(&update).await {
+                        Ok(true) => {
+                            let _ = tx.send(WorkerEvent::Log {
+                                tunnel_id: None,
+                                tunnel_name: "Updater".to_string(),
+                                level: LogLevel::Info,
+                                message: format!(
+                                    "Verified SHA-256 and launched installer for v{}; restarting...",
+                                    update.version
+                                ),
+                            });
+                            let _ = tx.send(WorkerEvent::RequestQuit);
+                        }
+                        Ok(false) => {
+                            let _ = tx.send(WorkerEvent::Log {
+                                tunnel_id: None,
+                                tunnel_name: "Updater".to_string(),
+                                level: LogLevel::Info,
+                                message: format!(
+                                    "Opened GitHub release page for v{}",
+                                    update.version
+                                ),
+                            });
+                            let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Available(
+                                update,
+                            )));
+                        }
+                        Err(err) => {
+                            let msg = format!("Update failed: {err:#}");
+                            let _ = tx.send(WorkerEvent::Log {
+                                tunnel_id: None,
+                                tunnel_name: "Updater".to_string(),
+                                level: LogLevel::Error,
+                                message: msg.clone(),
+                            });
+                            let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Error(msg)));
+                        }
+                    }
+                });
+            }
+
             ManagerCommand::Shutdown => {
                 // Handled directly in `run`.
             }
@@ -466,7 +603,69 @@ impl TunnelManager {
                 self.push_log(tunnel_id, tunnel_name, level, message);
                 self.publish_snapshot();
             }
+
+            WorkerEvent::UpdateStatus(status) => {
+                self.update_status = status;
+                self.publish_snapshot();
+            }
+
+            WorkerEvent::RequestQuit => {
+                self.quit_requested = true;
+                self.publish_snapshot();
+            }
         }
+    }
+
+    fn spawn_update_check(
+        &mut self,
+        worker_tx: &mpsc::UnboundedSender<WorkerEvent>,
+        verbose: bool,
+    ) {
+        self.update_status = UpdateStatus::Checking;
+        self.publish_snapshot();
+        let tx = worker_tx.clone();
+        tokio::spawn(async move {
+            match check_github_release().await {
+                Ok(Some(update)) => {
+                    let _ = tx.send(WorkerEvent::Log {
+                        tunnel_id: None,
+                        tunnel_name: "Updater".to_string(),
+                        level: LogLevel::Info,
+                        message: format!("Update available: v{}", update.version),
+                    });
+                    let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Available(update)));
+                }
+                Ok(None) => {
+                    if verbose {
+                        let _ = tx.send(WorkerEvent::Log {
+                            tunnel_id: None,
+                            tunnel_name: "Updater".to_string(),
+                            level: LogLevel::Info,
+                            message: format!(
+                                "sish-client v{} is up to date",
+                                crate::updater::CURRENT_VERSION
+                            ),
+                        });
+                    }
+                    let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::UpToDate));
+                }
+                Err(err) => {
+                    if verbose {
+                        let _ = tx.send(WorkerEvent::Log {
+                            tunnel_id: None,
+                            tunnel_name: "Updater".to_string(),
+                            level: LogLevel::Warn,
+                            message: format!("Update check failed: {err:#}"),
+                        });
+                        let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Error(
+                            err.to_string(),
+                        )));
+                    } else {
+                        let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Idle));
+                    }
+                }
+            }
+        });
     }
 
     fn start_worker(&mut self, id: &str, worker_tx: &mpsc::UnboundedSender<WorkerEvent>) {
@@ -631,6 +830,8 @@ impl TunnelManager {
             config: self.config.clone(),
             runtimes: self.runtimes.clone(),
             logs: self.logs.iter().cloned().collect(),
+            update_status: self.update_status.clone(),
+            quit_requested: self.quit_requested,
         });
         let _ = self.snapshot_tx.send(snapshot);
     }

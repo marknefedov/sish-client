@@ -36,6 +36,10 @@
   - **Always on** (`always`): keeps the tunnel connected continuously.
 - **Resilient reconnects**: exponential backoff (`3s → 30s`) plus automatic sleep/wake jump detection to immediately recycle stale sockets after hibernation or lid close.
 - **System tray / menubar**: live color-coded status icon (green / amber / slate / red), per-tunnel enable/open/copy submenu, and OS login autostart (`--minimized`).
+- **Hybrid auto-updates**:
+  - **macOS:** bundled **Sparkle 2** (`appcast.xml` + EdDSA signing generated automatically per release tag).
+  - **Windows:** built-in GitHub Releases checker with strict `SHA256SUMS.txt` verification and silent Inno Setup upgrade.
+  - **Package-manager friendly:** honors `SISH_CLIENT_DISABLE_AUTO_UPDATE=1`, `DISABLE_AUTOUPDATER=1`, `DISABLE_AUTO_UPDATE=1`, `NO_UPDATE_NOTIFIER=1`, `.no-auto-update` marker files, and automatically detects Scoop installs.
 
 ---
 
@@ -57,6 +61,19 @@ Download prebuilt binaries from [**GitHub Releases**](https://github.com/marknef
   xattr -cr /Applications/sish-client.app
   ```
 - Launch `sish-client.app` — it runs in the menubar (no Dock icon when the window is closed).
+- A Homebrew Cask template is included in [`packaging/homebrew/sish-client.rb`](packaging/homebrew/sish-client.rb).
+
+### Disabling Auto-Updates (Homebrew / Scoop / Chocolatey / winget)
+
+To let a package manager handle upgrades instead of the built-in updater / Sparkle, use any of:
+- Environment variables (set to `1` / `true`):
+  - `SISH_CLIENT_DISABLE_AUTO_UPDATE=1`
+  - `DISABLE_AUTOUPDATER=1`
+  - `DISABLE_AUTO_UPDATE=1`
+  - `NO_UPDATE_NOTIFIER=1`
+- Place an empty `.no-auto-update` file next to the binary or inside the config directory (done automatically by the Scoop manifest).
+- Scoop installations under `...\scoop\apps\...` automatically disable self-updates.
+- Set `auto_update = false` in `config.toml`.
 
 ---
 
