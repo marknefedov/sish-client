@@ -6,7 +6,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const ICON_SIZE: u32 = 32;
-const MENU_ID_SHOW: &str = "show_window";
+pub(crate) const MENU_ID_SHOW: &str = "show_window";
 const MENU_ID_RECONNECT_ALL: &str = "reconnect_all";
 const MENU_ID_CHECK_UPDATES: &str = "check_updates";
 const MENU_ID_INSTALL_UPDATE: &str = "install_update";
@@ -428,26 +428,6 @@ fn sdf_tunnel_arrows(x: f32, y: f32) -> f32 {
         .min(bot_wing_d)
         - STROKE_R
 }
-
-/// Hides the macOS Dock icon by switching `NSApplicationActivationPolicy` to `Accessory`
-/// (menubar-only agent). No-op on other platforms.
-#[cfg(target_os = "macos")]
-pub fn hide_macos_dock_icon() {
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-    #[allow(deprecated)]
-    use objc2_foundation::MainThreadMarker;
-
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    } else {
-        tracing::warn!("hide_macos_dock_icon called off the main thread");
-    }
-}
-
-/// Hides the macOS Dock icon. No-op on non-macOS platforms.
-#[cfg(not(target_os = "macos"))]
-pub fn hide_macos_dock_icon() {}
 
 #[cfg(test)]
 mod tests {

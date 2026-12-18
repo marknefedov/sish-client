@@ -10,7 +10,9 @@ mod ui;
 mod updater;
 
 #[cfg(windows)]
-use gpui_kit::{GraphicalEnvironment, WindowingRequest};
+use gpui_kit::GraphicalEnvironment;
+#[cfg(any(windows, target_os = "macos"))]
+use gpui_kit::WindowingRequest;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -41,10 +43,7 @@ fn main() {
     let cli_minimized = args.iter().any(|a| a == "--minimized" || a == "-m");
 
     let (mut cfg, cfg_path) = load_or_create_config();
-    let os_autostart = autostart::is_enabled();
-    if cfg.auto_launch != os_autostart {
-        cfg.auto_launch = os_autostart;
-    }
+    cfg.auto_launch = autostart::is_enabled();
 
     let start_minimized = cli_minimized || cfg.start_minimized;
 
@@ -59,15 +58,29 @@ fn main() {
     let manager_slot = Rc::new(RefCell::new(Some(running_manager)));
 
     let app = gpui_kit::application();
-    // Keep the normal Windows event loop, but attach D3D only when opening a window.
-    #[cfg(windows)]
+    // GPUI keeps the native event loop. This defers D3D on Windows and sets
+    // NSApplication's accessory policy before launch on macOS (no Dock icon).
+    #[cfg(any(windows, target_os = "macos"))]
     let app = app.with_windowing(WindowingRequest::Headless);
+
+    let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+    #[cfg(target_os = "macos")]
+    {
+        // Opening the running app in Finder should also show its window.
+        let reopen = tx.clone();
+        app.on_reopen(move |_| {
+            let _ = reopen.send(tray::MENU_ID_SHOW.to_owned());
+        });
+    }
     app.with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
+            // GPUI calls us synchronously in applicationDidFinishLaunching.
+            // The launch Apple Event is only current during dispatch.
+            #[cfg(target_os = "macos")]
+            let start_minimized = autostart::launched_at_login() || start_minimized;
+
             gpui_kit::init(cx);
-            // Always run as a menubar-only agent on macOS (no Dock icon).
-            tray::hide_macos_dock_icon();
             // Follow the OS system light/dark appearance.
             Theme::sync_system_appearance(None, cx);
 
@@ -102,7 +115,6 @@ fn main() {
                 ctrl
             };
 
-            let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
             let tray_controller = match TrayController::new(&initial_snapshot, tx) {
                 Ok(t) => Some(t),
                 Err(err) => {
@@ -131,6 +143,9 @@ fn main() {
                 );
             }
 
+            // macOS writes only on explicit user action. A status refresh must
+            // never turn into a registration request.
+            #[cfg(not(target_os = "macos"))]
             let mut last_auto_launch = initial_snapshot.config.auto_launch;
             let handle = manager_handle;
             cx.spawn(async move |cx| {
@@ -150,6 +165,7 @@ fn main() {
                             if let Some(t) = tray.as_mut() && let Err(err) = t.sync(&snap) {
                                 tracing::warn!("Failed to update tray: {err:#}");
                             }
+                            #[cfg(not(target_os = "macos"))]
                             if snap.config.auto_launch != last_auto_launch {
                                 last_auto_launch = snap.config.auto_launch;
                                 if let Err(err) = autostart::set_enabled(last_auto_launch) {

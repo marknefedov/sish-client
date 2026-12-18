@@ -17,6 +17,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 
+#[cfg(target_os = "macos")]
+use crate::autostart::{self, ServiceStatus};
 use crate::config::{TriggerMode, TunnelConfig};
 use crate::state::{
     AppSnapshot, LogEntry, LogLevel, ManagerCommand, ManagerHandle, OverallStatus, TunnelPhase,
@@ -292,6 +294,8 @@ pub struct SishAppView {
     manager: ManagerHandle,
     config_path: PathBuf,
     snapshot: Arc<AppSnapshot>,
+    #[cfg(target_os = "macos")]
+    login_item: ServiceStatus,
     editing: Option<TunnelEditor>,
     logs_open: bool,
     log_filter_tunnel_id: Option<String>,
@@ -315,6 +319,14 @@ impl SishAppView {
         let appearance_sub = window.observe_window_appearance(|window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
+
+        #[cfg(target_os = "macos")]
+        cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.refresh_login_item(cx);
+            }
+        })
+        .detach();
 
         let snapshot_task = cx.spawn(async move |this, cx| {
             while snapshot_rx.changed().await.is_ok() {
@@ -340,6 +352,8 @@ impl SishAppView {
             manager,
             config_path,
             snapshot,
+            #[cfg(target_os = "macos")]
+            login_item: autostart::status(),
             editing: None,
             logs_open: false,
             log_filter_tunnel_id: None,
@@ -444,10 +458,78 @@ impl SishAppView {
             .is_some_and(|(k, exp)| k == id && Instant::now() < *exp)
     }
 
+    #[cfg(target_os = "macos")]
+    fn refresh_login_item(&mut self, cx: &mut Context<Self>) {
+        self.login_item = autostart::status();
+        let enabled = self.login_item == ServiceStatus::Enabled;
+        if enabled != self.snapshot.config.auto_launch {
+            self.manager.send(ManagerCommand::UpdateAppSettings {
+                auto_launch: Some(enabled),
+                start_minimized: None,
+            });
+        }
+        cx.notify();
+    }
+
+    fn render_autostart(&self, cx: &Context<Self>) -> impl IntoElement {
+        let switch = Switch::new("autostart-switch")
+            .small()
+            .label("Autostart")
+            .tooltip("Launch sish-client automatically on login");
+
+        #[cfg(target_os = "macos")]
+        {
+            use gpui_kit::component::{WindowExt as _, notification::Notification};
+
+            if self.login_item == ServiceStatus::RequiresApproval {
+                return Button::new("approve-autostart")
+                    .small()
+                    .secondary()
+                    .label("Approve Autostart…")
+                    .tooltip("Open Login Items in System Settings to allow sish-client at login")
+                    .on_click(|_, _, _| autostart::open_login_items())
+                    .into_any_element();
+            }
+            if self.login_item == ServiceStatus::NotFound {
+                return switch
+                    .disabled(true)
+                    .label("Autostart unavailable")
+                    .tooltip("Open the installed sish-client.app to manage login items")
+                    .into_any_element();
+            }
+
+            switch
+                .checked(self.login_item == ServiceStatus::Enabled)
+                .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                    let result = autostart::set_enabled(*checked);
+                    this.refresh_login_item(cx);
+                    if let Err(err) = result
+                        && this.login_item != ServiceStatus::RequiresApproval
+                    {
+                        window.push_notification(
+                            Notification::error(format!("Could not change Autostart: {err}")),
+                            cx,
+                        );
+                    }
+                }))
+                .into_any_element()
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        switch
+            .checked(self.snapshot.config.auto_launch)
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.manager.send(ManagerCommand::UpdateAppSettings {
+                    auto_launch: Some(*checked),
+                    start_minimized: None,
+                });
+                cx.notify();
+            }))
+    }
+
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (overall, connected, enabled) = self.snapshot.status();
-        let auto_launch = self.snapshot.config.auto_launch;
 
         let (status_dot, status_label) = match overall {
             OverallStatus::Connected => (theme.green, format!("{connected}/{enabled} connected")),
@@ -579,20 +661,7 @@ impl SishAppView {
                             )
                         },
                     )
-                    .child(
-                        Switch::new("autostart-switch")
-                            .small()
-                            .checked(auto_launch)
-                            .label("Autostart")
-                            .tooltip("Launch sish-client automatically on login")
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                this.manager.send(ManagerCommand::UpdateAppSettings {
-                                    auto_launch: Some(*checked),
-                                    start_minimized: None,
-                                });
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.render_autostart(cx))
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_1())
                     .child(
                         Button::new("reconnect-all")

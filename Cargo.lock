@@ -5326,8 +5326,11 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
 dependencies = [
+ "dispatch2",
  "libc",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-security",
 ]
 
 [[package]]
@@ -5385,6 +5388,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-services",
 ]
 
 [[package]]
@@ -7448,7 +7452,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "sish-client"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -7457,7 +7461,7 @@ dependencies = [
  "gpui-kit",
  "hex",
  "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
+ "objc2-core-services",
  "objc2-foundation 0.3.2",
  "open",
  "reqwest",
@@ -7466,6 +7470,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smappservice-rs",
  "tokio",
  "toml 0.8.23",
  "tracing",

@@ -35,7 +35,7 @@
   - **When local port is open** (`on_local_port`): polls the local port (e.g. `127.0.0.1:3773` for T3 Code) and opens the reverse tunnel only while your local service is running.
   - **Always on** (`always`): keeps the tunnel connected continuously.
 - **Resilient reconnects**: exponential backoff (`3s → 30s`) plus automatic sleep/wake jump detection to immediately recycle stale sockets after hibernation or lid close.
-- **System tray / menubar**: live color-coded status icon (green / amber / slate / red), per-tunnel enable/open/copy submenu, and OS login autostart (`--minimized`).
+- **System tray / menubar**: live color-coded status icon (green / amber / slate / red), per-tunnel enable/open/copy submenu, and silent startup at login.
 - **Hybrid auto-updates**:
   - **macOS:** bundled **Sparkle 2** (`appcast.xml` + EdDSA signing generated automatically per release tag).
   - **Windows:** built-in GitHub Releases checker with strict `SHA256SUMS.txt` verification and silent Inno Setup upgrade.
@@ -54,14 +54,17 @@ Download prebuilt binaries from [**GitHub Releases**](https://github.com/marknef
   - Silent install flags: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER` (or `/ALLUSERS`).
 - **Portable / Scoop:** download `sish-client-windows-x64.zip` (a ready-to-use Scoop manifest with `autoupdate` is included in [`packaging/scoop/sish-client.json`](packaging/scoop/sish-client.json)).
 
-### macOS (Apple Silicon / ARM64)
-- Download `sish-client-macos-arm64.dmg` (or `sish-client-macos-arm64.zip`) and drag **`sish-client.app`** to `/Applications`.
-- Because the app is unsigned (ad-hoc signed), macOS Gatekeeper may warn on first launch. Clear the quarantine attribute once:
-  ```sh
-  xattr -cr /Applications/sish-client.app
-  ```
-- Launch `sish-client.app` — it runs in the menubar (no Dock icon when the window is closed).
-- A Homebrew Cask template is included in [`packaging/homebrew/sish-client.rb`](packaging/homebrew/sish-client.rb).
+### macOS 14+ (Apple Silicon)
+
+Copy **`sish-client.app`** from the DMG or ZIP to `/Applications` or `~/Applications` and open the installed copy. Keep only one copy installed. The app is ad-hoc signed, so Gatekeeper may prompt on first launch. A [Homebrew cask](packaging/homebrew/sish-client.rb) is also available.
+
+- **Autostart** registers the app for the current user with [SMAppService.mainApp](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp). The switch reflects macOS status. Editing `auto_launch` in the config does not register the app.
+- If macOS requires approval, click **Approve Autostart…** to open **System Settings → General → Login Items**. Allow sish-client under **Open at Login**. Returning to the window refreshes its status.
+- At login, only the menu bar icon appears. Opening the app in Finder shows the window. Closing the window keeps tunnels running. **Quit** stops the app until you open it again or log in with Autostart enabled. There is no Dock icon.
+
+**Upgrading from v0.2.1 or earlier** — If you used Autostart, turn it off in the old version before upgrading, then enable it in the new version. If you already upgraded, enable the new login item, confirm it is enabled in macOS, then move `~/Library/LaunchAgents/sish-client.plist` to the Trash before your next login. The new app never reads or removes that file. Leaving both enabled can start two copies.
+
+Sparkle verifies the update ZIP with the existing EdDSA key. [Ad-hoc signatures](https://developer.apple.com/documentation/security/seccodesignatureflags/adhoc) provide no stable signing identity, so check Autostart after an update. If needed, enable it again or approve it in System Settings. The app never re-registers on launch or overrides revoked approval.
 
 ### Disabling Auto-Updates (Homebrew / Scoop / Chocolatey / winget)
 
@@ -111,7 +114,7 @@ stop_after_misses = 2
 ```
 
 CLI flags:
-- `--minimized` / `-m`: start directly in the system tray / menubar without opening the window (used automatically by OS autostart).
+- `--minimized` / `-m`: start directly in the system tray / menubar without opening the window. Windows, Linux and FreeBSD autostart use this flag. macOS detects a [login Apple Event](https://developer.apple.com/documentation/coreservices/1556410-launch_apple_event_constants/keyaelaunchedasloginitem) instead. Set `start_minimized = true` to also hide the window on manual startup.
 
 ---
 
@@ -123,6 +126,15 @@ Requires Rust 1.89+ (Edition 2024):
 cargo test
 cargo build --release
 ```
+
+### Verifying login on a Mac
+
+Use a packaged build with `start_minimized = false`. Test each install location separately.
+
+1. Enable Autostart, log out with window restoration off, and log back in. Check for one menu bar icon, no window and no Dock icon.
+2. Open the app in Finder, close the window and reopen it. Choose **Quit** and verify it stays stopped. Open it again manually.
+3. Change the login item in System Settings and return to the window. Check that the control reflects the change without re-enabling the item. Disable Autostart and verify the next login leaves the app stopped.
+4. With Autostart enabled, apply a Sparkle update in place. Check registration and repeat the login test.
 
 ## License
 
