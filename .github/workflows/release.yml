@@ -48,7 +48,8 @@ jobs:
         run: |
           $tag = "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
           $version = $tag.TrimStart("v")
-          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.1" }
+          $manifest = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($version -ne $manifest.packages[0].version) { throw "Tag and Cargo.toml versions differ" }
 
           New-Item -ItemType Directory -Force dist/pkg | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/sish-client.exe dist/sish-client-windows-x64.exe

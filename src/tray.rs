@@ -142,20 +142,27 @@ impl TrayController {
     }
 
     pub fn sync(&mut self, snapshot: &AppSnapshot) -> Result<()> {
-        let next = TrayMenu::from_snapshot(snapshot);
+        let mut next = TrayMenu::from_snapshot(snapshot);
         if next == self.current {
             return Ok(());
         }
         let (menu, actions) = build_menu(&next)?;
-        if next.status != self.current.status {
-            self.tray.set_icon(Some(status_icon(next.status)?))?;
-            self.current.status = next.status;
-        }
-        if next.tooltip != self.current.tooltip {
-            self.tray.set_tooltip(Some(&next.tooltip))?;
-        }
         self.tray.set_menu(Some(Box::new(menu)));
         self.actions = actions;
+        // A shell error must not leave the menu stale. Retry failed updates on the next snapshot.
+        if next.status != self.current.status
+            && let Err(err) =
+                status_icon(next.status).and_then(|icon| Ok(self.tray.set_icon(Some(icon))?))
+        {
+            tracing::warn!("Failed to update tray icon: {err:#}");
+            next.status = self.current.status;
+        }
+        if next.tooltip != self.current.tooltip
+            && let Err(err) = self.tray.set_tooltip(Some(&next.tooltip))
+        {
+            tracing::warn!("Failed to update tooltip: {err}");
+            next.tooltip = self.current.tooltip.clone();
+        }
         self.current = next;
         Ok(())
     }
