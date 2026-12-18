@@ -169,14 +169,18 @@ pub fn is_newer_version(latest_tag: &str, current_version: &str) -> bool {
     }
 }
 
+fn update_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(format!("sish-client/{CURRENT_VERSION}"))
+        .build()
+        .context("failed to build HTTP client")
+}
+
 /// Checks GitHub Releases for a newer version of `sish-client`.
 pub async fn check_github_release() -> Result<Option<AvailableUpdate>> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent(format!("sish-client/{CURRENT_VERSION}"))
-        .build()
-        .context("failed to build HTTP client for update check")?;
+    let client = update_client(Duration::from_secs(15))?;
 
     let resp = client
         .get(&url)
@@ -281,11 +285,7 @@ pub async fn download_and_install_update(update: &AvailableUpdate) -> Result<boo
             return Ok(false);
         };
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .user_agent(format!("sish-client/{CURRENT_VERSION}"))
-            .build()
-            .context("failed to build HTTP client")?;
+        let client = update_client(Duration::from_secs(180))?;
 
         let sums_text = client
             .get(sums_url)
@@ -429,6 +429,12 @@ impl SparkleController {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn update_clients_initialize_tls() {
+        update_client(Duration::from_secs(15)).unwrap();
+        update_client(Duration::from_secs(180)).unwrap();
+    }
 
     #[test]
     fn env_vars_disable_auto_updates() {
