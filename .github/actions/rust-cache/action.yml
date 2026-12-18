@@ -1,0 +1,18 @@
+name: Cache Rust dependencies
+description: Keep CI and optimized binaries in separate target trees
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        # Ignore only our own version bump. Keep registry versions and checksums.
+        deps=$(awk '/^name = "sish-client"/ { app=1 } app && /^version = / { app=0; next } { print }' Cargo.toml Cargo.lock | git hash-object --stdin)
+        echo "prefix=mbx-v2-$GITHUB_WORKFLOW-$(rustc -vV | git hash-object --stdin)-" >> "$GITHUB_OUTPUT"
+        echo "deps=$deps" >> "$GITHUB_OUTPUT"
+    - uses: jdx/mr-boxington-action@v1.10.1
+      with:
+        cache-key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.deps }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+        incremental: "false"
+        save-on-workflow-dispatch: "true"

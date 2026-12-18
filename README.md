@@ -122,7 +122,7 @@ CLI flags:
 
 ## Build from Source
 
-Requires Rust 1.89+ (Edition 2024):
+Use the current stable Rust toolchain (Edition 2024). Windows installer builds use Inno Setup 7.1.1 x64.
 
 ```sh
 cargo test

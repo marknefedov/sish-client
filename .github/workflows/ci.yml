@@ -3,10 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "packaging/homebrew/**"
+      - "packaging/scoop/**"
+      - "docs/**"
+      - "**/*.md"
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -19,18 +29,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
-      - name: Setup mr-boxington cache
-        uses: jdx/mr-boxington-action@v1
-        with:
-          backend: github
-          save-on-pull-request: "true"
+      - uses: ./.github/actions/rust-cache
 
       - name: Clippy lints
         run: mbx clippy --all-targets --locked -- -D warnings

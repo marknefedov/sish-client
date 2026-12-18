@@ -1,10 +1,10 @@
-; Inno Setup 6 installer script for sish-client (Windows x64)
+; Inno Setup 7 installer script for sish-client (Windows x64)
 ; Compatible with winget (InstallerType: inno) and Chocolatey silent installs:
 ;   Per-user (default, no UAC): sish-client-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
 ;   Per-machine (admin):        sish-client-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #error Pass /DMyAppVersion with the version from Cargo.toml
 #endif
 
 #define MyAppName "sish-client"
@@ -27,8 +27,7 @@ AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+SetupArchitecture=x64
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 CloseApplications=force
