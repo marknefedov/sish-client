@@ -63,3 +63,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--minimized"; Flags: nowait runasoriginaluser skipifnotsilent; Check: IsAppUpdate
+
+[Code]
+function IsAppUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := ExpandConstant('{param:SISHRELAUNCH|0}') = '1';
+  { Older clients quit before Setup runs, so Restart Manager cannot relaunch them. }
+  if not Result and (CompareText(ExtractFileName(ExpandConstant('{src}')), 'sish-client-update') = 0) then
+    for I := 1 to ParamCount do
+      if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+        Result := True;
+end;

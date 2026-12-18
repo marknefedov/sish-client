@@ -51,6 +51,7 @@ Download prebuilt binaries from [**GitHub Releases**](https://github.com/marknef
 - **Installer (recommended, winget / Chocolatey compatible):** download and run `sish-client-windows-x64-setup.exe`.
   - Installs to `%LOCALAPPDATA%\Programs\sish-client` (per-user, no UAC) or `C:\Program Files\sish-client` (`/ALLUSERS`).
   - Registers in Installed Apps with clean uninstaller, Start Menu shortcut, and optional login autostart.
+  - After a successful in-app update, the client restarts in the tray even when Autostart is off. Ordinary silent package installs do not launch the client.
   - Silent install flags: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER` (or `/ALLUSERS`).
 - **Portable / Scoop:** download `sish-client-windows-x64.zip` (a ready-to-use Scoop manifest with `autoupdate` is included in [`packaging/scoop/sish-client.json`](packaging/scoop/sish-client.json)).
 

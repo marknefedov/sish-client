@@ -74,6 +74,33 @@ jobs:
           & $isccPath "/DMyAppVersion=$version" "packaging\windows\sish-client.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify silent installs and in-app restarts
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path dist/sish-client-windows-x64-setup.exe).Path
+          $legacy = New-Item -ItemType Directory "$env:TEMP\sish-client-update" -Force
+          Copy-Item $setup $legacy
+          $env:SISH_CLIENT_CONFIG = "$env:RUNNER_TEMP\smoke.toml"
+          Set-Content $env:SISH_CLIENT_CONFIG "auto_update = false`ntunnels = []"
+          $install = "$env:RUNNER_TEMP\Sish Test"
+          function Test-Install($file, $flags, $expected) {
+            $params = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=""$install"" $flags"
+            $setupProcess = Start-Process $file -ArgumentList $params -PassThru
+            if (!$setupProcess.WaitForExit(60000) -or $setupProcess.ExitCode -ne 0) { throw "Setup failed: $flags" }
+            Start-Sleep -Seconds 3
+            $clients = @(Get-CimInstance Win32_Process -Filter "Name='sish-client.exe'" |
+              Where-Object ExecutablePath -eq "$install\sish-client.exe")
+            Write-Host "$flags launched $($clients.Count) client(s)"
+            if ($clients.Count -ne $expected) { throw "Expected $expected client(s)" }
+            foreach ($client in $clients) {
+              if ($client.CommandLine -notmatch '--minimized') { throw "Missing tray argument" }
+              Stop-Process -Id $client.ProcessId
+            }
+          }
+          Test-Install $setup '/RESTARTAPPLICATIONS' 0
+          Test-Install (Join-Path $legacy (Split-Path $setup -Leaf)) '/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS' 1
+          Test-Install $setup '/CLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /SISHRELAUNCH=1' 1
+
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:

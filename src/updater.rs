@@ -266,7 +266,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Downloads the Windows Inno Setup installer, strictly verifies its SHA-256 against
-/// `SHA256SUMS.txt`, and spawns it silently (`/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`).
+/// `SHA256SUMS.txt`, and asks Setup to relaunch the client after a successful update.
 /// Returns `Ok(true)` if the installer was launched and the caller should quit cleanly, or
 /// `Ok(false)` if we fell back to opening the release page in the browser.
 pub async fn download_and_install_update(update: &AvailableUpdate) -> Result<bool> {
@@ -331,7 +331,8 @@ pub async fn download_and_install_update(update: &AvailableUpdate) -> Result<boo
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/CLOSEAPPLICATIONS",
-                "/RESTARTAPPLICATIONS",
+                "/NORESTARTAPPLICATIONS",
+                "/SISHRELAUNCH=1",
             ])
             .spawn()
             .with_context(|| format!("failed to launch installer {}", installer_path.display()))?;
