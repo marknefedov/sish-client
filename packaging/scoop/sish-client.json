@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/marknefedov/sish-client/releases/download/v0.2.1/sish-client-windows-x64.zip",
-            "hash": "REPLACE_WITH_SHA256_FROM_RELEASE"
+            "hash": "ec1e9fcc853a29a9ad0ea33135f713033dcb0bb171ee52aba6a89b74595ea01b"
         }
     },
     "bin": "sish-client.exe",
