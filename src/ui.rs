@@ -295,7 +295,8 @@ pub struct SishAppView {
     copied_feedback: Option<(String, Instant)>,
     confirm_delete: Option<(String, Instant)>,
     _appearance_sub: Subscription,
-    _poll_task: Task<()>,
+    _snapshot_task: Task<()>,
+    refresh: Option<(Instant, Task<()>)>,
 }
 
 impl SishAppView {
@@ -305,80 +306,29 @@ impl SishAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let snapshot = manager.snapshot();
+        let mut snapshot_rx = manager.snapshot_rx.clone();
+        let snapshot = snapshot_rx.borrow_and_update().clone();
         Theme::sync_system_appearance(Some(window), cx);
         let appearance_sub = window.observe_window_appearance(|window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
-        let mut snapshot_rx = manager.snapshot_rx.clone();
-        // Mark current snapshot as seen so the poll loop triggers on subsequent changes.
-        let _ = snapshot_rx.borrow_and_update();
-
-        let poll_task = cx.spawn(async move |this, cx| {
-            let mut tick: u32 = 0;
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
-                tick = tick.wrapping_add(1);
-
-                let new_snapshot = if snapshot_rx.has_changed().unwrap_or(false) {
-                    Some(snapshot_rx.borrow_and_update().clone())
-                } else {
-                    None
-                };
-
-                let is_second_tick = tick.is_multiple_of(5);
-                if new_snapshot.is_some() || is_second_tick {
-                    let updated = this.update(cx, |view, cx| {
-                        let mut should_notify = false;
-
-                        if let Some(snap) = new_snapshot {
-                            view.snapshot = snap;
-                            if let Some(filter_id) = &view.log_filter_tunnel_id
-                                && !view.snapshot.config.tunnels.iter().any(|t| &t.id == filter_id)
-                            {
-                                view.log_filter_tunnel_id = None;
-                            }
-                            should_notify = true;
+        let snapshot_task = cx.spawn(async move |this, cx| {
+            while snapshot_rx.changed().await.is_ok() {
+                let snapshot = snapshot_rx.borrow_and_update().clone();
+                if this
+                    .update(cx, |view, cx| {
+                        view.snapshot = snapshot;
+                        if let Some(id) = &view.log_filter_tunnel_id
+                            && !view.snapshot.config.tunnels.iter().any(|t| &t.id == id)
+                        {
+                            view.log_filter_tunnel_id = None;
                         }
-
-                        if is_second_tick {
-                            let now = Instant::now();
-                            if view
-                                .copied_feedback
-                                .as_ref()
-                                .is_some_and(|(_, exp)| now >= *exp)
-                            {
-                                view.copied_feedback = None;
-                                should_notify = true;
-                            }
-                            if view
-                                .confirm_delete
-                                .as_ref()
-                                .is_some_and(|(_, exp)| now >= *exp)
-                            {
-                                view.confirm_delete = None;
-                                should_notify = true;
-                            }
-                            if view
-                                .snapshot
-                                .runtimes
-                                .values()
-                                .any(|rt| rt.connected_since.is_some())
-                            {
-                                should_notify = true;
-                            }
-                        }
-
-                        if should_notify {
-                            cx.notify();
-                        }
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
                 }
             }
         });
@@ -393,8 +343,43 @@ impl SishAppView {
             copied_feedback: None,
             confirm_delete: None,
             _appearance_sub: appearance_sub,
-            _poll_task: poll_task,
+            _snapshot_task: snapshot_task,
+            refresh: None,
         }
+    }
+
+    // Only the uptime label and temporary feedback can change without a new snapshot.
+    fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for feedback in [&mut self.copied_feedback, &mut self.confirm_delete] {
+            if feedback.as_ref().is_some_and(|(_, until)| *until <= now) {
+                *feedback = None;
+            }
+        }
+        let connected = self.snapshot.runtimes.values().any(|rt| rt.connected_since.is_some());
+        let next = [
+            connected.then(|| now + Duration::from_secs(1)),
+            self.copied_feedback.as_ref().map(|(_, until)| *until),
+            self.confirm_delete.as_ref().map(|(_, until)| *until),
+        ].into_iter().flatten().min();
+        let Some(next) = next else {
+            self.refresh = None;
+            return;
+        };
+        if self.refresh.as_ref().is_some_and(|(due, _)| *due <= next) {
+            return;
+        }
+        let timer = cx.background_executor().timer(next.duration_since(now));
+        self.refresh = Some((
+            next,
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.refresh = None;
+                    cx.notify();
+                });
+            }),
+        ));
     }
 
     fn open_new_editor(&mut self, mut cfg: TunnelConfig, window: &mut Window, cx: &mut Context<Self>) {
@@ -445,8 +430,7 @@ impl SishAppView {
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (connected, enabled) = self.snapshot.counts();
-        let overall = self.snapshot.overall_status();
+        let (overall, connected, enabled) = self.snapshot.status();
         let auto_launch = self.snapshot.config.auto_launch;
 
         let (status_dot, status_label) = match overall {
@@ -1696,6 +1680,7 @@ impl SishAppView {
 
 impl Render for SishAppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_refresh(cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let tunnels = self.snapshot.config.tunnels.clone();

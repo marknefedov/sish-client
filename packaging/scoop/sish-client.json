@@ -1,11 +1,11 @@
 {
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Cross-platform native GPUI + russh tray daemon for managing sish SSH reverse tunnels",
     "homepage": "https://github.com/marknefedov/sish-client",
     "license": "Apache-2.0|MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/marknefedov/sish-client/releases/download/v0.2.0/sish-client-windows-x64.zip",
+            "url": "https://github.com/marknefedov/sish-client/releases/download/v0.2.1/sish-client-windows-x64.zip",
             "hash": "REPLACE_WITH_SHA256_FROM_RELEASE"
         }
     },

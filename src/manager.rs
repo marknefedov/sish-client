@@ -35,6 +35,8 @@ pub struct RunningManager {
 impl RunningManager {
     pub fn start(config: AppConfig, config_path: PathBuf) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            // The tunnel engine is I/O bound. Key loading uses the blocking pool.
+            .worker_threads(2)
             .enable_all()
             .thread_name("sish-manager")
             .build()
@@ -274,7 +276,7 @@ impl TunnelManager {
                         self.handle_worker_event(event);
                     }
                 }
-                _ = stats_interval.tick() => {
+                _ = stats_interval.tick(), if self.runtimes.values().any(|rt| rt.phase.is_connected() || rt.active_connections > 0) => {
                     if self.sync_traffic_counters() {
                         self.publish_snapshot();
                     }
@@ -1278,13 +1280,7 @@ mod tests {
 
     #[test]
     fn backoff_progression_doubles_and_caps_at_30s() {
-        assert_eq!(backoff_secs_for_attempt(1), 3);
-        assert_eq!(backoff_secs_for_attempt(2), 6);
-        assert_eq!(backoff_secs_for_attempt(3), 12);
-        assert_eq!(backoff_secs_for_attempt(4), 24);
-        assert_eq!(backoff_secs_for_attempt(5), 30);
-        assert_eq!(backoff_secs_for_attempt(6), 30);
-        assert_eq!(backoff_secs_for_attempt(100), 30);
+        assert_eq!([1, 2, 3, 4, 5, 100].map(backoff_secs_for_attempt), [3, 6, 12, 24, 30, 30]);
     }
 
     #[test]
@@ -1311,30 +1307,12 @@ mod tests {
         assert!(!probe_local_port("127.0.0.1", port).await);
     }
 
-    async fn wait_for_snapshot<F>(
+    async fn wait_for_snapshot(
         rx: &mut watch::Receiver<Arc<AppSnapshot>>,
-        mut predicate: F,
-    ) -> Arc<AppSnapshot>
-    where
-        F: FnMut(&AppSnapshot) -> bool,
-    {
-        {
-            let current = rx.borrow().clone();
-            if predicate(&current) {
-                return current;
-            }
-        }
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                rx.changed().await.expect("snapshot channel open");
-                let snap = rx.borrow().clone();
-                if predicate(&snap) {
-                    return snap;
-                }
-            }
-        })
-        .await
-        .expect("timed out waiting for expected snapshot")
+        predicate: impl Fn(&AppSnapshot) -> bool,
+    ) -> Arc<AppSnapshot> {
+        tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| predicate(s)))
+            .await.expect("snapshot timeout").expect("manager stopped").clone()
     }
 
     #[tokio::test]
@@ -1351,14 +1329,13 @@ mod tests {
 
         let (mut handle, join) = spawn_manager_in_current_runtime(initial, cfg_path.clone());
 
-        // 1. Upsert a disabled tunnel
         let mut tunnel = TunnelConfig::new_default();
         tunnel.name = "Local API".to_string();
         tunnel.subdomain = "local-api".to_string();
         tunnel.enabled = false;
         let tunnel_id = tunnel.id.clone();
 
-        handle.send(ManagerCommand::UpsertTunnel(Box::new(tunnel.clone())));
+        handle.send(ManagerCommand::UpsertTunnel(Box::new(tunnel)));
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {
             s.config.tunnels.iter().any(|t| t.id == tunnel_id)
         })
@@ -1376,19 +1353,15 @@ mod tests {
         assert_eq!(persisted.tunnels.len(), 1);
         assert_eq!(persisted.tunnels[0].id, tunnel_id);
 
-        // 2. Update app settings
         handle.send(ManagerCommand::UpdateAppSettings {
             auto_launch: Some(true),
             start_minimized: Some(true),
         });
-        let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {
+        wait_for_snapshot(&mut handle.snapshot_rx, |s| {
             s.config.auto_launch && s.config.start_minimized
         })
         .await;
-        assert!(snap.config.auto_launch);
-        assert!(snap.config.start_minimized);
 
-        // 3. Reset known host
         handle.send(ManagerCommand::ResetKnownHost("example.com:2222".into()));
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {
             !s.config.known_hosts.contains_key("example.com:2222")
@@ -1396,12 +1369,9 @@ mod tests {
         .await;
         assert!(snap.config.known_hosts.is_empty());
 
-        // 4. Clear logs
         handle.send(ManagerCommand::ClearLogs);
-        let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| s.logs.is_empty()).await;
-        assert!(snap.logs.is_empty());
+        wait_for_snapshot(&mut handle.snapshot_rx, |s| s.logs.is_empty()).await;
 
-        // 5. Delete tunnel
         handle.send(ManagerCommand::DeleteTunnel(tunnel_id.clone()));
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| s.config.tunnels.is_empty()).await;
         assert!(!snap.runtimes.contains_key(&tunnel_id));
@@ -1410,7 +1380,6 @@ mod tests {
         assert!(persisted.tunnels.is_empty());
         assert!(persisted.known_hosts.is_empty());
 
-        // 6. Clean shutdown
         handle.send(ManagerCommand::Shutdown);
         tokio::time::timeout(Duration::from_secs(3), join)
             .await

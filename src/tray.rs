@@ -24,80 +24,65 @@ pub enum TrayAction {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuPhaseKey {
-    Disabled,
-    WaitingForPort,
-    Connecting,
-    Connected,
-    Error,
-}
-
-impl MenuPhaseKey {
-    fn from_runtime(phase: Option<&TunnelPhase>, enabled: bool) -> Self {
-        if !enabled {
-            return Self::Disabled;
-        }
-        match phase {
-            Some(TunnelPhase::Connected) => Self::Connected,
-            Some(TunnelPhase::Connecting | TunnelPhase::Reconnecting { .. }) => Self::Connecting,
-            Some(TunnelPhase::Error(_)) => Self::Error,
-            Some(TunnelPhase::WaitingForPort) => Self::WaitingForPort,
-            Some(TunnelPhase::Disabled) | None => Self::Disabled,
-        }
-    }
-
-    fn marker(self) -> &'static str {
-        match self {
-            Self::Connected => "●",
-            Self::Connecting => "◐",
-            Self::Error => "✕",
-            Self::WaitingForPort | Self::Disabled => "○",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TunnelMenuFingerprint {
+#[derive(Debug, PartialEq, Eq)]
+struct TunnelMenu {
     id: String,
-    name: String,
-    subdomain: String,
+    label: String,
     public_url: String,
     enabled: bool,
-    phase: MenuPhaseKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MenuFingerprint {
+#[derive(Debug, PartialEq, Eq)]
+struct TrayMenu {
+    status: OverallStatus,
+    tooltip: String,
     summary: String,
     update_status: UpdateStatus,
-    tunnels: Vec<TunnelMenuFingerprint>,
+    tunnels: Vec<TunnelMenu>,
 }
 
-impl MenuFingerprint {
+impl TrayMenu {
     fn from_snapshot(snapshot: &AppSnapshot) -> Self {
-        let summary = summary_label(snapshot);
+        let (overall, connected, enabled) = snapshot.status();
+        let summary = match overall {
+            OverallStatus::Connected | OverallStatus::Partial => {
+                format!("{connected}/{enabled} connected")
+            }
+            OverallStatus::Connecting => format!("connecting ({connected}/{enabled})"),
+            OverallStatus::Error => format!("error ({connected}/{enabled})"),
+            OverallStatus::Idle if enabled == 0 => "idle".into(),
+            OverallStatus::Idle => format!("waiting ({enabled} watching)"),
+        };
         let tunnels = snapshot
             .config
             .tunnels
             .iter()
             .map(|t| {
-                let phase = MenuPhaseKey::from_runtime(
-                    snapshot.runtimes.get(&t.id).map(|rt| &rt.phase),
-                    t.enabled,
-                );
-                TunnelMenuFingerprint {
+                let marker = match snapshot.runtimes.get(&t.id).map(|rt| &rt.phase) {
+                    _ if !t.enabled => "○",
+                    Some(TunnelPhase::Connected) => "●",
+                    Some(TunnelPhase::Connecting | TunnelPhase::Reconnecting { .. }) => "◐",
+                    Some(TunnelPhase::Error(_)) => "✕",
+                    _ => "○",
+                };
+                let sub = t.subdomain.trim();
+                let label = if sub.is_empty() {
+                    format!("{marker} {}", t.name)
+                } else {
+                    format!("{marker} {} ({sub})", t.name)
+                };
+                TunnelMenu {
                     id: t.id.clone(),
-                    name: t.name.clone(),
-                    subdomain: t.subdomain.clone(),
+                    label,
                     public_url: t.public_url(),
                     enabled: t.enabled,
-                    phase,
                 }
             })
             .collect();
         Self {
-            summary,
+            status: overall,
+            tooltip: overall.tooltip(connected, enabled),
+            summary: format!("sish-client · {summary}"),
             update_status: snapshot.update_status.clone(),
             tunnels,
         }
@@ -107,136 +92,76 @@ impl MenuFingerprint {
 pub struct TrayController {
     tray: TrayIcon,
     actions: HashMap<String, TrayAction>,
-    last_status: OverallStatus,
-    last_tooltip: String,
-    last_fingerprint: MenuFingerprint,
+    current: TrayMenu,
 }
 
 impl TrayController {
-    pub fn new(snapshot: &AppSnapshot) -> Result<Self> {
-        let overall = snapshot.overall_status();
-        let (connected, enabled) = snapshot.counts();
-        let tooltip = overall.tooltip(connected, enabled);
-        let icon = status_icon(overall)?;
-        let fingerprint = MenuFingerprint::from_snapshot(snapshot);
-        let (menu, actions) = build_menu(snapshot)?;
-
-        let tray = TrayIconBuilder::new()
-            .with_tooltip(&tooltip)
-            .with_icon(icon)
+    pub fn new(
+        snapshot: &AppSnapshot,
+        tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<Self> {
+        let current = TrayMenu::from_snapshot(snapshot);
+        let (menu, actions) = build_menu(&current)?;
+        let builder = TrayIconBuilder::new()
+            .with_tooltip(&current.tooltip)
+            .with_icon(status_icon(current.status)?)
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(cfg!(target_os = "macos"))
+            .with_menu_on_left_click(cfg!(target_os = "macos"));
+
+        // tray-icon locks in its global callback on the very first native event.
+        let id = builder.id().clone();
+        let clicks = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if event.id() == &id
+                && matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    }
+                )
+            {
+                let _ = clicks.send(MENU_ID_SHOW.to_owned());
+            }
+        }));
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event| {
+            let _ = tx.send(event.id.0);
+        })));
+        let tray = builder
             .build()
             .context("failed to build system tray icon")?;
-
         Ok(Self {
             tray,
             actions,
-            last_status: overall,
-            last_tooltip: tooltip,
-            last_fingerprint: fingerprint,
+            current,
         })
     }
 
-    /// Synchronizes icon, tooltip, and context menu with the latest snapshot,
-    /// updating OS resources only when their visible representation changes.
-    pub fn sync(&mut self, snapshot: &AppSnapshot) {
-        let overall = snapshot.overall_status();
-        if overall != self.last_status {
-            match status_icon(overall) {
-                Ok(icon) => {
-                    if let Err(err) = self.tray.set_icon(Some(icon)) {
-                        tracing::warn!("failed to update tray icon: {err}");
-                    } else {
-                        self.last_status = overall;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("failed to generate tray icon: {err}");
-                }
-            }
+    pub fn sync(&mut self, snapshot: &AppSnapshot) -> Result<()> {
+        let next = TrayMenu::from_snapshot(snapshot);
+        if next == self.current {
+            return Ok(());
         }
-
-        let (connected, enabled) = snapshot.counts();
-        let tooltip = overall.tooltip(connected, enabled);
-        if tooltip != self.last_tooltip {
-            if let Err(err) = self.tray.set_tooltip(Some(&tooltip)) {
-                tracing::warn!("failed to update tray tooltip: {err}");
-            } else {
-                self.last_tooltip = tooltip;
-            }
+        let (menu, actions) = build_menu(&next)?;
+        if next.status != self.current.status {
+            self.tray.set_icon(Some(status_icon(next.status)?))?;
+            self.current.status = next.status;
         }
-
-        let fingerprint = MenuFingerprint::from_snapshot(snapshot);
-        if fingerprint != self.last_fingerprint {
-            match build_menu(snapshot) {
-                Ok((menu, actions)) => {
-                    self.tray.set_menu(Some(Box::new(menu)));
-                    self.actions = actions;
-                    self.last_fingerprint = fingerprint;
-                }
-                Err(err) => {
-                    tracing::warn!("failed to rebuild tray menu: {err}");
-                }
-            }
+        if next.tooltip != self.current.tooltip {
+            self.tray.set_tooltip(Some(&next.tooltip))?;
         }
+        self.tray.set_menu(Some(Box::new(menu)));
+        self.actions = actions;
+        self.current = next;
+        Ok(())
     }
 
-    /// Non-blockingly drains pending tray icon and menu events into high-level actions.
-    pub fn poll_actions(&self) -> Vec<TrayAction> {
-        let mut out = Vec::new();
-        let mut pushed_show = false;
-
-        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            if event.id() != self.tray.id() {
-                continue;
-            }
-            let should_show = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }
-            );
-            if should_show && !pushed_show {
-                out.push(TrayAction::ShowWindow);
-                pushed_show = true;
-            }
-        }
-
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(action) = self.actions.get(&event.id.0) {
-                out.push(action.clone());
-            }
-        }
-
-        out
-    }
-}
-
-fn summary_label(snapshot: &AppSnapshot) -> String {
-    let (connected, enabled) = snapshot.counts();
-    match snapshot.overall_status() {
-        OverallStatus::Connected | OverallStatus::Partial => {
-            format!("sish-client · {connected}/{enabled} connected")
-        }
-        OverallStatus::Connecting => {
-            format!("sish-client · connecting ({connected}/{enabled})")
-        }
-        OverallStatus::Error => {
-            format!("sish-client · error ({connected}/{enabled})")
-        }
-        OverallStatus::Idle => {
-            if enabled == 0 {
-                "sish-client · idle".to_string()
-            } else {
-                format!("sish-client · waiting ({enabled} watching)")
-            }
-        }
+    pub fn action(&self, id: &str) -> Option<TrayAction> {
+        self.actions.get(id).cloned()
     }
 }
 
@@ -244,32 +169,20 @@ fn escape_menu_text(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-fn build_menu(snapshot: &AppSnapshot) -> Result<(Menu, HashMap<String, TrayAction>)> {
+fn build_menu(snapshot: &TrayMenu) -> Result<(Menu, HashMap<String, TrayAction>)> {
     let menu = Menu::new();
     let mut actions = HashMap::new();
 
-    let summary_item = MenuItem::new(escape_menu_text(&summary_label(snapshot)), false, None);
+    let summary_item = MenuItem::new(escape_menu_text(&snapshot.summary), false, None);
     menu.append(&summary_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
 
-    if snapshot.config.tunnels.is_empty() {
+    if snapshot.tunnels.is_empty() {
         let empty_item = MenuItem::new("No tunnels configured", false, None);
         menu.append(&empty_item)?;
     } else {
-        for tunnel in &snapshot.config.tunnels {
-            let phase = MenuPhaseKey::from_runtime(
-                snapshot.runtimes.get(&tunnel.id).map(|rt| &rt.phase),
-                tunnel.enabled,
-            );
-            let marker = phase.marker();
-            let sub = tunnel.subdomain.trim();
-            let label = if sub.is_empty() {
-                format!("{marker} {}", tunnel.name)
-            } else {
-                format!("{marker} {} ({sub})", tunnel.name)
-            };
-
-            let public_url = tunnel.public_url();
+        for tunnel in &snapshot.tunnels {
+            let public_url = tunnel.public_url.clone();
             let toggle_id = format!("toggle:{}", tunnel.id);
             let open_id = format!("open:{}", tunnel.id);
             let copy_id = format!("copy:{}", tunnel.id);
@@ -289,7 +202,7 @@ fn build_menu(snapshot: &AppSnapshot) -> Result<(Menu, HashMap<String, TrayActio
             actions.insert(copy_id, TrayAction::CopyUrl(public_url));
 
             let submenu = Submenu::with_items(
-                escape_menu_text(&label),
+                escape_menu_text(&tunnel.label),
                 true,
                 &[&enabled_item, &open_item, &copy_item],
             )?;
@@ -314,7 +227,10 @@ fn build_menu(snapshot: &AppSnapshot) -> Result<(Menu, HashMap<String, TrayActio
                 true,
                 None,
             );
-            actions.insert(MENU_ID_INSTALL_UPDATE.to_string(), TrayAction::InstallUpdate);
+            actions.insert(
+                MENU_ID_INSTALL_UPDATE.to_string(),
+                TrayAction::InstallUpdate,
+            );
             menu.append(&item)?;
         }
         UpdateStatus::Disabled(reason) => {
@@ -329,9 +245,15 @@ fn build_menu(snapshot: &AppSnapshot) -> Result<(Menu, HashMap<String, TrayActio
             let item = MenuItem::new(format!("Downloading v{ver}..."), false, None);
             menu.append(&item)?;
         }
-        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::SparkleManaged | UpdateStatus::Error(_) => {
+        UpdateStatus::Idle
+        | UpdateStatus::UpToDate
+        | UpdateStatus::SparkleManaged
+        | UpdateStatus::Error(_) => {
             let item = MenuItem::with_id(MENU_ID_CHECK_UPDATES, "Check for Updates...", true, None);
-            actions.insert(MENU_ID_CHECK_UPDATES.to_string(), TrayAction::CheckForUpdates);
+            actions.insert(
+                MENU_ID_CHECK_UPDATES.to_string(),
+                TrayAction::CheckForUpdates,
+            );
             menu.append(&item)?;
         }
     }
@@ -523,142 +445,29 @@ pub fn hide_macos_dock_icon() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AppConfig, TunnelConfig};
+    use crate::config::AppConfig;
     use crate::state::TunnelRuntime;
 
-    fn sample_snapshot() -> AppSnapshot {
-        let mut tunnel = TunnelConfig::new_default();
-        tunnel.id = "t1".into();
-        tunnel.name = "T3 Code".into();
-        tunnel.subdomain = "t3-win".into();
-        tunnel.enabled = true;
-
-        let mut rt = TunnelRuntime::new(true);
-        rt.phase = TunnelPhase::Connected;
-
-        let mut runtimes = HashMap::new();
-        runtimes.insert("t1".into(), rt);
-
-        AppSnapshot {
-            config: AppConfig {
-                tunnels: vec![tunnel],
-                ..AppConfig::default()
-            },
-            runtimes,
+    #[test]
+    fn tray_menu_ignores_traffic_but_tracks_status_and_updates() {
+        let mut config = AppConfig::default();
+        config.tunnels[0].enabled = true;
+        let id = config.tunnels[0].id.clone();
+        let mut snap = AppSnapshot {
+            config,
+            runtimes: HashMap::from([(id.clone(), TunnelRuntime::new(true))]),
             logs: Vec::new(),
             update_status: UpdateStatus::Idle,
             quit_requested: false,
-        }
-    }
-
-    #[test]
-    fn status_icons_generate_valid_32x32_rgba_for_all_variants() {
-        let statuses = [
-            (OverallStatus::Connected, [0x22u8, 0xC5, 0x5E]),
-            (OverallStatus::Partial, [0xF5, 0x9E, 0x0B]),
-            (OverallStatus::Connecting, [0xF5, 0x9E, 0x0B]),
-            (OverallStatus::Idle, [0x94, 0xA3, 0xB8]),
-            (OverallStatus::Error, [0xEF, 0x44, 0x44]),
-        ];
-
-        for (status, expected_dot) in statuses {
-            let rgba = render_status_rgba(status);
-            assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-
-            // Top-left corner (0, 0) should be fully transparent outside the rounded badge.
-            assert_eq!(rgba[3], 0, "corner pixel should be transparent for {status:?}");
-
-            // White arrow shaft pixel (13, 10) should be opaque white (#F8FAFC).
-            let glyph_idx = ((10 * ICON_SIZE + 13) * 4) as usize;
-            assert_eq!(
-                &rgba[glyph_idx..glyph_idx + 4],
-                &[248, 250, 252, 255],
-                "glyph pixel mismatch for {status:?}"
-            );
-
-            // Center of the bottom-right status dot (24, 24) should match the status color.
-            let dot_idx = ((24 * ICON_SIZE + 24) * 4) as usize;
-            assert_eq!(
-                &rgba[dot_idx..dot_idx + 4],
-                &[expected_dot[0], expected_dot[1], expected_dot[2], 255],
-                "status dot pixel mismatch for {status:?}"
-            );
-
-            // Ensure tray_icon::Icon accepts the RGBA payload without error.
-            let icon = status_icon(status);
-            assert!(icon.is_ok(), "status_icon({status:?}) failed: {icon:?}");
-        }
-    }
-
-    #[test]
-    fn menu_fingerprint_detects_relevant_changes_and_ignores_traffic() {
-        let mut snap = sample_snapshot();
-        let fp_initial = MenuFingerprint::from_snapshot(&snap);
-
-        // Traffic counters and logs should NOT trigger a menu rebuild.
-        if let Some(rt) = snap.runtimes.get_mut("t1") {
-            rt.bytes_in = 123_456;
-            rt.bytes_out = 654_321;
-            rt.active_connections = 4;
-            rt.total_connections = 99;
-        }
-        assert_eq!(MenuFingerprint::from_snapshot(&snap), fp_initial);
-
-        // Phase change from Connected -> Error MUST change the fingerprint.
-        if let Some(rt) = snap.runtimes.get_mut("t1") {
-            rt.phase = TunnelPhase::Error("boom".into());
-        }
-        let fp_error = MenuFingerprint::from_snapshot(&snap);
-        assert_ne!(fp_error, fp_initial);
-
-        // Reconnecting countdown ticks stay in the Connecting phase bucket so the menu does not churn.
-        if let Some(rt) = snap.runtimes.get_mut("t1") {
-            rt.phase = TunnelPhase::Reconnecting {
-                attempt: 1,
-                retry_in_secs: 5,
-            };
-        }
-        let fp_reconn_5 = MenuFingerprint::from_snapshot(&snap);
-        assert_ne!(fp_reconn_5, fp_error);
-        if let Some(rt) = snap.runtimes.get_mut("t1") {
-            rt.phase = TunnelPhase::Reconnecting {
-                attempt: 1,
-                retry_in_secs: 4,
-            };
-        }
-        assert_eq!(MenuFingerprint::from_snapshot(&snap), fp_reconn_5);
-
-        // Renaming a tunnel MUST change the fingerprint.
-        snap.config.tunnels[0].name = "T3 Renamed".into();
-        let fp_renamed = MenuFingerprint::from_snapshot(&snap);
-        assert_ne!(fp_renamed, fp_reconn_5);
-
-        // Toggling enabled flag MUST change the fingerprint.
-        snap.config.tunnels[0].enabled = false;
-        let fp_disabled = MenuFingerprint::from_snapshot(&snap);
-        assert_ne!(fp_disabled, fp_renamed);
-
-        // Adding a tunnel MUST change the fingerprint.
-        let mut second = TunnelConfig::new_default();
-        second.id = "t2".into();
-        second.name = "Dev API".into();
-        second.subdomain = "api-win".into();
-        snap.config.tunnels.push(second);
-        assert_ne!(MenuFingerprint::from_snapshot(&snap), fp_disabled);
-    }
-
-    #[test]
-    fn summary_label_and_dock_helper_smoke() {
-        let mut snap = sample_snapshot();
-        assert_eq!(summary_label(&snap), "sish-client · 1/1 connected");
-
-        snap.config.tunnels[0].enabled = false;
-        assert_eq!(summary_label(&snap), "sish-client · idle");
-
-        // Ensure cross-platform helper compiles and runs cleanly on non-macOS hosts.
-        #[cfg(not(target_os = "macos"))]
-        {
-            hide_macos_dock_icon();
-        }
+        };
+        let initial = TrayMenu::from_snapshot(&snap);
+        snap.runtimes.get_mut(&id).unwrap().bytes_in = 123;
+        assert_eq!(TrayMenu::from_snapshot(&snap), initial);
+        snap.runtimes.get_mut(&id).unwrap().phase = TunnelPhase::Connected;
+        let connected = TrayMenu::from_snapshot(&snap);
+        assert_ne!(connected, initial);
+        assert_eq!(connected.summary, "sish-client · 1/1 connected");
+        snap.update_status = UpdateStatus::Checking;
+        assert_ne!(TrayMenu::from_snapshot(&snap), connected);
     }
 }

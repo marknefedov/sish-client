@@ -9,10 +9,11 @@ mod tray;
 mod ui;
 mod updater;
 
-use std::cell::RefCell;
+#[cfg(windows)]
+use gpui_kit::{GraphicalEnvironment, WindowingRequest};
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -57,8 +58,11 @@ fn main() {
     let manager_handle = running_manager.handle.clone();
     let manager_slot = Rc::new(RefCell::new(Some(running_manager)));
 
-    gpui_kit::application()
-        .with_quit_mode(QuitMode::Explicit)
+    let app = gpui_kit::application();
+    // Keep the normal Windows event loop, but attach D3D only when opening a window.
+    #[cfg(windows)]
+    let app = app.with_windowing(WindowingRequest::Headless);
+    app.with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -79,20 +83,8 @@ fn main() {
             })
             .detach();
 
-            let window_slot: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
-
-            // When the main window closes, clear the handle; app stays running in the tray.
-            let window_slot_closed = window_slot.clone();
-            cx.on_window_closed(move |_cx, closed_id| {
-                let mut slot = window_slot_closed.borrow_mut();
-                if slot.is_some_and(|h| h.window_id() == closed_id) {
-                    *slot = None;
-                }
-            })
-            .detach();
-
-            // Create the OS tray / menubar icon on the main thread.
-            let initial_snapshot = manager_handle.snapshot();
+            let mut snapshot_rx = manager_handle.snapshot_rx.clone();
+            let initial_snapshot = snapshot_rx.borrow_and_update().clone();
             let auto_update_disabled = detect_auto_update_disabled(
                 initial_snapshot.config.auto_update,
                 cfg_path.parent(),
@@ -110,7 +102,8 @@ fn main() {
                 ctrl
             };
 
-            let tray_controller = match TrayController::new(&initial_snapshot) {
+            let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+            let tray_controller = match TrayController::new(&initial_snapshot, tx) {
                 Ok(t) => Some(t),
                 Err(err) => {
                     tracing::error!("Failed to initialize system tray icon: {err:#}");
@@ -118,126 +111,99 @@ fn main() {
                 }
             };
 
-            if !start_minimized || tray_controller.is_none() {
+            let has_tray = tray_controller.is_some();
+
+            let slot = Rc::new(Cell::new(WindowState::Closed));
+            let closed = slot.clone();
+            cx.on_window_closed(move |cx, id| {
+                if matches!(closed.get(), WindowState::Open(h) if h.window_id() == id) {
+                    closed.set(WindowState::Closed);
+                }
+                if cx.windows().is_empty() && matches!(closed.get(), WindowState::Closed) {
+                    on_last_window(cx, has_tray);
+                }
+            })
+            .detach();
+
+            if !start_minimized || !has_tray {
                 show_or_open_window(
-                    window_slot.clone(),
-                    manager_handle.clone(),
-                    cfg_path.clone(),
-                    cx,
+                    slot.clone(), manager_handle.clone(), cfg_path.clone(), has_tray, cx,
                 );
             }
 
-            // Poll tray actions and sync tray icon/menu + OS autostart from manager snapshots.
-            let mut snapshot_rx = manager_handle.snapshot_rx.clone();
             let mut last_auto_launch = initial_snapshot.config.auto_launch;
-            let handle_for_loop = manager_handle.clone();
-            let cfg_path_for_loop = cfg_path.clone();
-            let window_slot_for_loop = window_slot.clone();
-
+            let handle = manager_handle;
             cx.spawn(async move |cx| {
                 let mut tray = tray_controller;
                 let sparkle = sparkle_controller;
                 loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-
-                    let actions = tray
-                        .as_ref()
-                        .map(|t| t.poll_actions())
-                        .unwrap_or_default();
-
-                    let mut snap_changed = false;
-                    let latest_snap = if snapshot_rx.has_changed().unwrap_or(false) {
-                        snap_changed = true;
-                        Some(snapshot_rx.borrow_and_update().clone())
-                    } else {
-                        None
+                    let id = tokio::select! {
+                        biased;
+                        Some(id) = actions.recv(), if has_tray => id,
+                        changed = snapshot_rx.changed() => {
+                            if changed.is_err() {
+                                tracing::error!("Tunnel manager stopped");
+                                cx.update(|cx| cx.quit());
+                                break;
+                            }
+                            let snap = snapshot_rx.borrow_and_update().clone();
+                            if let Some(t) = tray.as_mut() && let Err(err) = t.sync(&snap) {
+                                tracing::warn!("Failed to update tray: {err:#}");
+                            }
+                            if snap.config.auto_launch != last_auto_launch {
+                                last_auto_launch = snap.config.auto_launch;
+                                if let Err(err) = autostart::set_enabled(last_auto_launch) {
+                                    tracing::warn!("Failed to update OS autostart to {last_auto_launch}: {err:#}");
+                                }
+                            }
+                            if snap.quit_requested {
+                                cx.update(|cx| cx.quit());
+                                break;
+                            }
+                            continue;
+                        }
                     };
-
-                    if let Some(ref snap) = latest_snap {
-                        if let Some(t) = tray.as_mut() {
-                            t.sync(snap);
-                        }
-                        if snap.config.auto_launch != last_auto_launch {
-                            last_auto_launch = snap.config.auto_launch;
-                            if let Err(err) = autostart::set_enabled(last_auto_launch) {
-                                tracing::warn!(
-                                    "Failed to update OS autostart to {}: {err:#}",
-                                    last_auto_launch
-                                );
-                            }
-                        }
-                    }
-
-                    let manager_requested_quit = latest_snap
-                        .as_ref()
-                        .is_some_and(|s| s.quit_requested);
-
-                    if actions.is_empty() && !snap_changed {
+                    let Some(action) = tray.as_ref().and_then(|t| t.action(&id)) else {
                         continue;
-                    }
-
-                    let handle = handle_for_loop.clone();
-                    let cfg_path = cfg_path_for_loop.clone();
-                    let win_slot = window_slot_for_loop.clone();
-
-                    let mut quit_requested = manager_requested_quit;
-                    cx.update(|cx| {
-                        if manager_requested_quit {
-                            cx.quit();
-                            return;
-                        }
-                        for action in actions {
-                            match action {
-                                TrayAction::ShowWindow => {
-                                    show_or_open_window(
-                                        win_slot.clone(),
-                                        handle.clone(),
-                                        cfg_path.clone(),
-                                        cx,
-                                    );
-                                }
-                                TrayAction::ToggleTunnel(id) => {
-                                    let snap = handle.snapshot();
-                                    if let Some(t) =
-                                        snap.config.tunnels.iter().find(|t| t.id == id)
-                                    {
-                                        handle.send(ManagerCommand::SetTunnelEnabled {
-                                            id,
-                                            enabled: !t.enabled,
-                                        });
-                                    }
-                                }
-                                TrayAction::OpenUrl(url) => {
-                                    let _ = open::that(&url);
-                                }
-                                TrayAction::CopyUrl(url) => {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                                }
-                                TrayAction::ReconnectAll => {
-                                    handle.send(ManagerCommand::ReconnectAll);
-                                }
-                                TrayAction::CheckForUpdates => {
-                                    if let Some(ref sp) = sparkle {
-                                        sp.check_for_updates();
-                                    } else {
-                                        handle.send(ManagerCommand::CheckForUpdates);
-                                    }
-                                }
-                                TrayAction::InstallUpdate => {
-                                    handle.send(ManagerCommand::InstallUpdate);
-                                }
-                                TrayAction::Quit => {
-                                    quit_requested = true;
-                                    cx.quit();
-                                    return;
-                                }
+                    };
+                    let quit = action == TrayAction::Quit;
+                    cx.update(|cx| match action {
+                        TrayAction::ShowWindow => show_or_open_window(
+                            slot.clone(), handle.clone(), cfg_path.clone(), has_tray, cx,
+                        ),
+                        TrayAction::ToggleTunnel(id) => {
+                            let snap = handle.snapshot();
+                            if let Some(t) =
+                                snap.config.tunnels.iter().find(|t| t.id == id)
+                            {
+                                handle.send(ManagerCommand::SetTunnelEnabled {
+                                    id,
+                                    enabled: !t.enabled,
+                                });
                             }
                         }
+                        TrayAction::OpenUrl(url) => {
+                            let _ = open::that(&url);
+                        }
+                        TrayAction::CopyUrl(url) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url));
+                        }
+                        TrayAction::ReconnectAll => {
+                            handle.send(ManagerCommand::ReconnectAll);
+                        }
+                        TrayAction::CheckForUpdates => {
+                            if let Some(ref sp) = sparkle {
+                                sp.check_for_updates();
+                            } else {
+                                handle.send(ManagerCommand::CheckForUpdates);
+                            }
+                        }
+                        TrayAction::InstallUpdate => {
+                            handle.send(ManagerCommand::InstallUpdate);
+                        }
+                        TrayAction::Quit => cx.quit(),
                     });
-
-                    if quit_requested {
+                    if quit {
                         break;
                     }
                 }
@@ -246,50 +212,103 @@ fn main() {
         });
 }
 
+#[derive(Clone, Copy)]
+enum WindowState {
+    Closed,
+    Opening,
+    Open(AnyWindowHandle),
+}
+
+fn on_last_window(cx: &mut App, has_tray: bool) {
+    if !has_tray {
+        cx.quit();
+        return;
+    }
+    #[cfg(windows)]
+    if cx.graphical_environment().is_some() {
+        let request = cx.request_windowing(WindowingRequest::Headless);
+        cx.spawn(async move |_| {
+            if let Err(err) = request.await {
+                tracing::warn!("Failed to release graphics: {err:#}");
+            }
+        })
+        .detach();
+    }
+}
+
 fn show_or_open_window(
-    window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
+    slot: Rc<Cell<WindowState>>,
     manager: ManagerHandle,
     config_path: PathBuf,
+    has_tray: bool,
     cx: &mut App,
 ) {
-    if let Some(existing) = *window_slot.borrow() {
-        let activated = existing
-            .update(cx, |_, window, _| {
-                window.activate_window();
-            })
-            .is_ok();
-        if activated {
-            cx.activate(true);
-            return;
-        }
-        *window_slot.borrow_mut() = None;
-    }
-
-    let bounds = Bounds::centered(None, size(px(960.0), px(680.0)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("sish-client".into()),
-            ..Default::default()
-        }),
-        focus: true,
-        show: true,
-        window_min_size: Some(size(px(720.0), px(480.0))),
-        ..Default::default()
-    };
-
-    let slot_for_task = window_slot.clone();
-    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SishAppView::new(manager, config_path, window, cx))
-    });
-
-    cx.spawn(async move |cx| {
-        if let Ok((handle, _view)) = open_task.await {
-            cx.update(|cx| {
-                *slot_for_task.borrow_mut() = Some(handle);
+    match slot.get() {
+        WindowState::Opening => return,
+        WindowState::Open(handle) => {
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
                 cx.activate(true);
-            });
+                return;
+            }
         }
+        WindowState::Closed => {}
+    }
+    slot.set(WindowState::Opening);
+    cx.spawn(async move |cx| {
+        let result = async {
+            #[cfg(windows)]
+            if let Some(request) = cx.update(|cx| {
+                cx.graphical_environment().is_none().then(|| {
+                    cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
+                })
+            }) {
+                request.await?;
+            }
+            cx.update(|cx| {
+                let bounds = Bounds::centered(None, size(px(960.0), px(680.0)), cx);
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("sish-client".into()),
+                        ..Default::default()
+                    }),
+                    focus: true,
+                    show: true,
+                    window_min_size: Some(size(px(720.0), px(480.0))),
+                    ..Default::default()
+                };
+
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| SishAppView::new(manager, config_path, window, cx))
+                })
+            })
+            .await
+        }
+        .await;
+
+        cx.update(|cx| {
+            match result {
+                Ok((handle, _))
+                    if cx
+                        .windows()
+                        .iter()
+                        .any(|w| w.window_id() == handle.window_id()) =>
+                {
+                    slot.set(WindowState::Open(handle));
+                    cx.activate(true);
+                    return;
+                }
+                Ok(_) => {} // Closed before the open task completed.
+                Err(err) => tracing::error!("Failed to open window: {err:#}"),
+            }
+            slot.set(WindowState::Closed);
+            if cx.windows().is_empty() {
+                on_last_window(cx, has_tray);
+            }
+        });
     })
     .detach();
 }

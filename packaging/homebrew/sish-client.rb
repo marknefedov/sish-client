@@ -1,5 +1,5 @@
 cask "sish-client" do
-  version "0.2.0"
+  version "0.2.1"
   sha256 :no_check # Replace with SHA-256 of sish-client-macos-arm64.dmg from SHA256SUMS.txt
 
   url "https://github.com/marknefedov/sish-client/releases/download/v#{version}/sish-client-macos-arm64.dmg"

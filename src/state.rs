@@ -106,10 +106,7 @@ pub enum OverallStatus {
 impl OverallStatus {
     pub fn tooltip(&self, connected: usize, enabled: usize) -> String {
         match self {
-            OverallStatus::Connected => {
-                format!("sish-client — {connected}/{enabled} tunnels connected")
-            }
-            OverallStatus::Partial => {
+            OverallStatus::Connected | OverallStatus::Partial => {
                 format!("sish-client — {connected}/{enabled} tunnels connected")
             }
             OverallStatus::Connecting => "sish-client — connecting...".to_string(),
@@ -135,24 +132,8 @@ pub struct AppSnapshot {
 }
 
 impl AppSnapshot {
-    pub fn counts(&self) -> (usize, usize) {
-        let enabled = self.config.tunnels.iter().filter(|t| t.enabled).count();
-        let connected = self
-            .config
-            .tunnels
-            .iter()
-            .filter(|t| {
-                t.enabled
-                    && self
-                        .runtimes
-                        .get(&t.id)
-                        .is_some_and(|r| r.phase.is_connected())
-            })
-            .count();
-        (connected, enabled)
-    }
-
-    pub fn overall_status(&self) -> OverallStatus {
+    /// Overall status, connected tunnels and enabled tunnels in one pass.
+    pub fn status(&self) -> (OverallStatus, usize, usize) {
         let mut enabled = 0usize;
         let mut connected = 0usize;
         let mut connecting = 0usize;
@@ -173,7 +154,7 @@ impl AppSnapshot {
             }
         }
 
-        if enabled == 0 {
+        let status = if enabled == 0 {
             OverallStatus::Idle
         } else if connected == enabled {
             OverallStatus::Connected
@@ -185,7 +166,8 @@ impl AppSnapshot {
             OverallStatus::Connecting
         } else {
             OverallStatus::Idle
-        }
+        };
+        (status, connected, enabled)
     }
 }
 

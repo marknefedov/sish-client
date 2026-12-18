@@ -1,6 +1,7 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde::Deserialize;
+#[cfg(any(windows, test))]
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -237,6 +238,7 @@ pub async fn check_github_release() -> Result<Option<AvailableUpdate>> {
 
 /// Parses a standard `sha256sum` text file (`<hex>  <filename>`) and finds the expected digest
 /// for `asset_name`.
+#[cfg(any(windows, test))]
 pub fn find_expected_sha256(checksums_text: &str, asset_name: &str) -> Option<String> {
     for line in checksums_text.lines() {
         let trimmed = line.trim();
@@ -253,6 +255,7 @@ pub fn find_expected_sha256(checksums_text: &str, asset_name: &str) -> Option<St
     None
 }
 
+#[cfg(any(windows, test))]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -293,7 +296,7 @@ pub async fn download_and_install_update(update: &AvailableUpdate) -> Result<boo
             .context("failed to read SHA256SUMS.txt")?;
 
         let expected_hash = find_expected_sha256(&sums_text, asset_name).ok_or_else(|| {
-            anyhow!("SHA256SUMS.txt does not contain a checksum for {asset_name}")
+            anyhow::anyhow!("SHA256SUMS.txt does not contain a checksum for {asset_name}")
         })?;
 
         let installer_bytes = client
@@ -423,27 +426,17 @@ impl SparkleController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use uuid::Uuid;
 
     #[test]
     fn env_vars_disable_auto_updates() {
         for &var in DISABLE_AUTO_UPDATE_ENV_VARS {
-            let mut env = HashMap::new();
-            env.insert(var.to_string(), "1".to_string());
-            let reason =
-                detect_auto_update_disabled_with(true, None, None, |k| env.get(k).cloned());
+            let reason = detect_auto_update_disabled_with(true, None, None, |k| (k == var).then(|| "1".into()));
             assert_eq!(reason, Some(AutoUpdateDisableReason::EnvVar(var)));
         }
-
-        // Falsy values should NOT disable updates.
-        let mut env = HashMap::new();
-        env.insert("SISH_CLIENT_DISABLE_AUTO_UPDATE".to_string(), "0".to_string());
-        env.insert("DISABLE_AUTOUPDATER".to_string(), "false".to_string());
-        assert_eq!(
-            detect_auto_update_disabled_with(true, None, None, |k| env.get(k).cloned()),
-            None
-        );
+        for value in ["0", "false"] {
+            assert_eq!(detect_auto_update_disabled_with(true, None, None, |_| Some(value.into())), None);
+        }
     }
 
     #[test]

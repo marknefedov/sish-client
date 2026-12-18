@@ -16,6 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  SPARKLE_PUBLIC_ED_KEY: "9ePOxPJr1c2sCkDqHJLkRdBAYeMovE5WqoWj2Kgn9QE="
 
 jobs:
   build-windows:
@@ -109,7 +110,6 @@ jobs:
         shell: bash
         env:
           SPARKLE_EDDSA_KEY: ${{ secrets.SPARKLE_EDDSA_KEY }}
-          SPARKLE_PUBLIC_ED_KEY: "9ePOxPJr1c2sCkDqHJLkRdBAYeMovE5WqoWj2Kgn9QE="
           SPARKLE_VERSION: "2.11.0"
         run: |
           set -euo pipefail
@@ -118,7 +118,7 @@ jobs:
             TAG_RAW="${{ github.event.inputs.tag }}"
           fi
           VERSION="${TAG_RAW#v}"
-          VERSION="${VERSION:-0.2.0}"
+          test "$VERSION" = "$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')"
           TAG="v${VERSION}"
 
           # Download official Sparkle 2 framework & signing tools
@@ -241,9 +241,36 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256 checksums
+      - name: Verify update assets before publishing and generate SHA256 checksums
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS.txt
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          for file in appcast.xml sish-client-macos-arm64.{zip,dmg} sish-client-windows-x64{.exe,-setup.exe,.zip}; do
+            test -s "$file" || { echo "Missing release asset: $file"; exit 1; }
+          done
+          python3 - <<'PY'
+          import base64, os, pathlib, subprocess, tempfile, xml.etree.ElementTree as ET
+
+          tag = os.environ["TAG"]
+          archive = pathlib.Path("sish-client-macos-arm64.zip")
+          sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+          item = ET.parse("appcast.xml").find("channel/item")
+          enclosure = item.find("enclosure")
+          assert item.findtext(sparkle + "version") == tag.removeprefix("v")
+          assert item.findtext(sparkle + "shortVersionString") == tag.removeprefix("v")
+          assert enclosure.get("url") == f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{archive}"
+          assert int(enclosure.get("length")) == archive.stat().st_size
+          with tempfile.TemporaryDirectory() as tmp:
+              key, sig = pathlib.Path(tmp, "key.der"), pathlib.Path(tmp, "sig")
+              # SubjectPublicKeyInfo header for a raw Ed25519 public key.
+              key.write_bytes(bytes.fromhex("302a300506032b6570032100") + base64.b64decode(os.environ["SPARKLE_PUBLIC_ED_KEY"]))
+              sig.write_bytes(base64.b64decode(enclosure.attrib[sparkle + "edSignature"], validate=True))
+              subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-keyform", "DER",
+                              "-rawin", "-in", archive, "-sigfile", sig], check=True)
+          PY
+          sha256sum * > SHA256SUMS.txt
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
