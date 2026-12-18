@@ -1,6 +1,6 @@
 cask "sish-client" do
-  version "0.2.2"
-  sha256 "4b0de8bdccb9f25729d195dc34a15480c0500941b3bafe44ada8a27bb9dfec00"
+  version "0.2.3"
+  sha256 "696fdf90bf0f852477121201b226f70e327f0e35b786f81ab70731eb6f4cbbb5"
 
   url "https://github.com/marknefedov/sish-client/releases/download/v#{version}/sish-client-macos-arm64.dmg"
   name "sish-client"
