@@ -222,10 +222,9 @@ enum WindowState {
 fn on_last_window(cx: &mut App, has_tray: bool) {
     if !has_tray {
         cx.quit();
-        return;
     }
     #[cfg(windows)]
-    if cx.graphical_environment().is_some() {
+    if has_tray && cx.graphical_environment().is_some() {
         // GPUI 0.3 on Windows detaches synchronously and returns a ready task.
         let request = cx.request_windowing(WindowingRequest::Headless);
         cx.spawn(async move |_| {
