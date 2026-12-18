@@ -39,13 +39,9 @@ fn main() {
         .with_target(false)
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
-    let cli_minimized = args.iter().any(|a| a == "--minimized" || a == "-m");
-
-    let (mut cfg, cfg_path) = load_or_create_config();
-    cfg.auto_launch = autostart::is_enabled();
-
-    let start_minimized = cli_minimized || cfg.start_minimized;
+    let (cfg, cfg_path) = load_or_create_config();
+    let start_minimized =
+        cfg.start_minimized || std::env::args_os().any(|arg| arg == "--minimized" || arg == "-m");
 
     let running_manager = match RunningManager::start(cfg, cfg_path.clone()) {
         Ok(m) => m,
@@ -98,11 +94,9 @@ fn main() {
 
             let mut snapshot_rx = manager_handle.snapshot_rx.clone();
             let initial_snapshot = snapshot_rx.borrow_and_update().clone();
-            let auto_update_disabled = detect_auto_update_disabled(
-                initial_snapshot.config.auto_update,
-                cfg_path.parent(),
-            )
-            .is_some();
+            let auto_update_disabled =
+                detect_auto_update_disabled(initial_snapshot.config.auto_update, cfg_path.parent())
+                    .is_some();
 
             // Initialize Sparkle 2 on macOS when bundled inside sish-client.app.
             let sparkle_controller = if auto_update_disabled {
@@ -139,14 +133,14 @@ fn main() {
 
             if !start_minimized || !has_tray {
                 show_or_open_window(
-                    slot.clone(), manager_handle.clone(), cfg_path.clone(), has_tray, cx,
+                    slot.clone(),
+                    manager_handle.clone(),
+                    cfg_path.clone(),
+                    has_tray,
+                    cx,
                 );
             }
 
-            // macOS writes only on explicit user action. A status refresh must
-            // never turn into a registration request.
-            #[cfg(not(target_os = "macos"))]
-            let mut last_auto_launch = initial_snapshot.config.auto_launch;
             let handle = manager_handle;
             cx.spawn(async move |cx| {
                 let mut tray = tray_controller;
@@ -165,13 +159,6 @@ fn main() {
                             if let Some(t) = tray.as_mut() && let Err(err) = t.sync(&snap) {
                                 tracing::warn!("Failed to update tray: {err:#}");
                             }
-                            #[cfg(not(target_os = "macos"))]
-                            if snap.config.auto_launch != last_auto_launch {
-                                last_auto_launch = snap.config.auto_launch;
-                                if let Err(err) = autostart::set_enabled(last_auto_launch) {
-                                    tracing::warn!("Failed to update OS autostart to {last_auto_launch}: {err:#}");
-                                }
-                            }
                             if snap.quit_requested {
                                 cx.update(|cx| cx.quit());
                                 break;
@@ -185,13 +172,15 @@ fn main() {
                     let quit = action == TrayAction::Quit;
                     cx.update(|cx| match action {
                         TrayAction::ShowWindow => show_or_open_window(
-                            slot.clone(), handle.clone(), cfg_path.clone(), has_tray, cx,
+                            slot.clone(),
+                            handle.clone(),
+                            cfg_path.clone(),
+                            has_tray,
+                            cx,
                         ),
                         TrayAction::ToggleTunnel(id) => {
                             let snap = handle.snapshot();
-                            if let Some(t) =
-                                snap.config.tunnels.iter().find(|t| t.id == id)
-                            {
+                            if let Some(t) = snap.config.tunnels.iter().find(|t| t.id == id) {
                                 handle.send(ManagerCommand::SetTunnelEnabled {
                                     id,
                                     enabled: !t.enabled,

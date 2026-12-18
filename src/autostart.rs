@@ -1,31 +1,44 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Disabled,
+    Enabled,
+    Unavailable(&'static str),
+    #[cfg(target_os = "macos")]
+    RequiresApproval,
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
+    use super::Status;
     use objc2_core_services::{
         kAEOpenApplication, kCoreEventClass, keyAELaunchedAsLogInItem, keyAEPropData,
     };
     use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSBundle};
-    pub use smappservice_rs::ServiceStatus;
-    use smappservice_rs::{AppService, ServiceManagementError, ServiceType};
+    use smappservice_rs::{AppService, ServiceManagementError, ServiceStatus, ServiceType};
 
-    pub fn status() -> ServiceStatus {
-        // A bare executable (e.g. cargo run) has no app bundle to register.
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
-            return ServiceStatus::NotFound;
+    fn login_status(service: Option<ServiceStatus>) -> Status {
+        match service {
+            None => Status::Unavailable("Open sish-client.app to manage login items"),
+            // A fresh app can report NotFound until its first registration.
+            Some(ServiceStatus::NotFound | ServiceStatus::NotRegistered) => Status::Disabled,
+            Some(ServiceStatus::Enabled) => Status::Enabled,
+            Some(ServiceStatus::RequiresApproval) => Status::RequiresApproval,
         }
-        AppService::new(ServiceType::MainApp).status()
     }
 
-    pub fn is_enabled() -> bool {
-        status() == ServiceStatus::Enabled
+    pub fn status() -> Status {
+        login_status(
+            NSBundle::mainBundle()
+                .bundleIdentifier()
+                .map(|_| AppService::new(ServiceType::MainApp).status()),
+        )
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), ServiceManagementError> {
-        let service = AppService::new(ServiceType::MainApp);
-        match (enabled, service.status()) {
-            (true, ServiceStatus::NotRegistered) => service.register(),
-            (false, ServiceStatus::Enabled) => service.unregister(),
-            // Consent can change in System Settings while the window is open.
-            // Never re-register an item that is already awaiting approval.
+        // Recheck consent at click time, even if the window hasn't regained focus.
+        match (enabled, status()) {
+            (true, Status::Disabled) => AppService::new(ServiceType::MainApp).register(),
+            (false, Status::Enabled) => AppService::new(ServiceType::MainApp).unregister(),
             _ => Ok(()),
         }
     }
@@ -55,6 +68,19 @@ mod platform {
         use objc2_core_services::{kAEReopenApplication, keyAELaunchedAsServiceItem};
 
         #[test]
+        fn first_registration_requires_a_bundle_but_no_existing_item() {
+            use ServiceStatus::*;
+            assert!(matches!(login_status(None), Status::Unavailable(_)));
+            assert_eq!(login_status(Some(NotFound)), Status::Disabled);
+            assert_eq!(login_status(Some(NotRegistered)), Status::Disabled);
+            assert_eq!(login_status(Some(Enabled)), Status::Enabled);
+            assert_eq!(
+                login_status(Some(RequiresApproval)),
+                Status::RequiresApproval
+            );
+        }
+
+        #[test]
         fn only_open_application_with_login_property_is_silent() {
             let event = |id| {
                 NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
@@ -82,6 +108,7 @@ mod platform {
 
 #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
 mod platform {
+    use super::Status;
     use anyhow::{Context, Result};
     use auto_launch::{AutoLaunch, AutoLaunchBuilder, LinuxLaunchMode, WindowsEnableMode};
 
@@ -97,10 +124,15 @@ mod platform {
             .context("failed to construct AutoLaunch configuration")
     }
 
-    pub fn is_enabled() -> bool {
-        launcher()
-            .and_then(|app| Ok(app.is_enabled()?))
-            .unwrap_or(false)
+    pub fn status() -> Status {
+        match launcher().and_then(|app| Ok(app.is_enabled()?)) {
+            Ok(true) => Status::Enabled,
+            Ok(false) => Status::Disabled,
+            Err(err) => {
+                tracing::warn!("Failed to read autostart status: {err:#}");
+                Status::Unavailable("Could not read the system autostart setting")
+            }
+        }
     }
 
     pub fn set_enabled(enabled: bool) -> Result<()> {
@@ -121,8 +153,10 @@ mod platform {
     target_os = "freebsd"
 )))]
 mod platform {
-    pub fn is_enabled() -> bool {
-        false
+    use super::Status;
+
+    pub fn status() -> Status {
+        Status::Unavailable("Autostart is not supported on this platform")
     }
 
     pub fn set_enabled(_: bool) -> anyhow::Result<()> {

@@ -175,16 +175,9 @@ impl AppSnapshot {
 pub enum ManagerCommand {
     UpsertTunnel(Box<TunnelConfig>),
     DeleteTunnel(String),
-    SetTunnelEnabled {
-        id: String,
-        enabled: bool,
-    },
+    SetTunnelEnabled { id: String, enabled: bool },
     ReconnectTunnel(String),
     ReconnectAll,
-    UpdateAppSettings {
-        auto_launch: Option<bool>,
-        start_minimized: Option<bool>,
-    },
     ClearLogs,
     ResetKnownHost(String),
     CheckForUpdates,

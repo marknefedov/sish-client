@@ -423,20 +423,6 @@ impl TunnelManager {
                 self.publish_snapshot();
             }
 
-            ManagerCommand::UpdateAppSettings {
-                auto_launch,
-                start_minimized,
-            } => {
-                if let Some(val) = auto_launch {
-                    self.config.auto_launch = val;
-                }
-                if let Some(val) = start_minimized {
-                    self.config.start_minimized = val;
-                }
-                self.persist_config();
-                self.publish_snapshot();
-            }
-
             ManagerCommand::ClearLogs => {
                 self.logs.clear();
                 self.publish_snapshot();
@@ -1356,7 +1342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manager_commands_upsert_delete_settings_known_host_and_clear_logs() {
+    async fn manager_commands_upsert_delete_known_host_and_clear_logs() {
         let temp_dir = std::env::temp_dir().join(format!("sish-mgr-test-{}", Uuid::new_v4()));
         let cfg_path = temp_dir.join("config.toml");
 
@@ -1392,15 +1378,6 @@ mod tests {
         let persisted = load_config_from(&cfg_path).expect("persisted config readable");
         assert_eq!(persisted.tunnels.len(), 1);
         assert_eq!(persisted.tunnels[0].id, tunnel_id);
-
-        handle.send(ManagerCommand::UpdateAppSettings {
-            auto_launch: Some(true),
-            start_minimized: Some(true),
-        });
-        wait_for_snapshot(&mut handle.snapshot_rx, |s| {
-            s.config.auto_launch && s.config.start_minimized
-        })
-        .await;
 
         handle.send(ManagerCommand::ResetKnownHost("example.com:2222".into()));
         let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| {

@@ -189,8 +189,6 @@ impl TunnelConfig {
 pub struct AppConfig {
     #[serde(default)]
     pub start_minimized: bool,
-    #[serde(default)]
-    pub auto_launch: bool,
     #[serde(default = "default_true")]
     pub auto_update: bool,
     /// TOFU known host keys: `"host:port" -> "<alg> <base64-pubkey>"`.
@@ -204,7 +202,6 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             start_minimized: false,
-            auto_launch: false,
             auto_update: true,
             known_hosts: HashMap::new(),
             tunnels: vec![TunnelConfig::example_t3_preset()],
@@ -325,6 +322,13 @@ mod tests {
 
         cfg.remote_port = 8080;
         assert_eq!(cfg.public_url(), "tcp://t3-win.tunnels.example.com:8080");
+    }
+
+    #[test]
+    fn legacy_auto_launch_is_ignored() {
+        let cfg: AppConfig = toml::from_str("auto_launch = true\nstart_minimized = true").unwrap();
+        assert!(cfg.start_minimized);
+        assert!(!toml::to_string(&cfg).unwrap().contains("auto_launch"));
     }
 
     #[test]

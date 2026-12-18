@@ -17,8 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 
-#[cfg(target_os = "macos")]
-use crate::autostart::{self, ServiceStatus};
+use crate::autostart::{self, Status as Autostart};
 use crate::config::{TriggerMode, TunnelConfig};
 use crate::state::{
     AppSnapshot, LogEntry, LogLevel, ManagerCommand, ManagerHandle, OverallStatus, TunnelPhase,
@@ -58,61 +57,28 @@ impl TunnelEditor {
         window: &mut Window,
         cx: &mut Context<SishAppView>,
     ) -> Self {
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("e.g. T3 Code")
-                .default_value(cfg.name.clone())
-        });
-        let subdomain = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("e.g. t3-win")
-                .default_value(cfg.subdomain.clone())
-        });
-        let remote_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("80")
-                .default_value(cfg.remote_port.to_string())
-        });
-        let local_host = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("127.0.0.1")
-                .default_value(cfg.local_host.clone())
-        });
-        let local_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("3773")
-                .default_value(cfg.local_port.to_string())
-        });
-        let sish_host = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("tunnels.example.com")
-                .default_value(cfg.sish_host.clone())
-        });
-        let sish_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("2222")
-                .default_value(cfg.sish_port.to_string())
-        });
-        let username = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("sish")
-                .default_value(cfg.username.clone())
-        });
-        let private_key_path = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("~/.ssh/id_ed25519")
-                .default_value(cfg.private_key_path.clone())
-        });
+        let mut input = |placeholder: &'static str, value: String| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            })
+        };
+        let name = input("e.g. T3 Code", cfg.name);
+        let subdomain = input("e.g. t3-win", cfg.subdomain);
+        let remote_port = input("80", cfg.remote_port.to_string());
+        let local_host = input("127.0.0.1", cfg.local_host);
+        let local_port = input("3773", cfg.local_port.to_string());
+        let sish_host = input("tunnels.example.com", cfg.sish_host);
+        let sish_port = input("2222", cfg.sish_port.to_string());
+        let username = input("sish", cfg.username);
+        let private_key_path = input("~/.ssh/id_ed25519", cfg.private_key_path);
+        let keepalive_interval_secs = input("15", cfg.keepalive_interval_secs.to_string());
         let key_passphrase = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Optional passphrase")
                 .masked(true)
-                .default_value(cfg.key_passphrase.clone().unwrap_or_default())
-        });
-        let keepalive_interval_secs = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("15")
-                .default_value(cfg.keepalive_interval_secs.to_string())
+                .default_value(cfg.key_passphrase.unwrap_or_default())
         });
 
         let mut subscriptions = Vec::new();
@@ -152,42 +118,6 @@ impl TunnelEditor {
             keepalive_interval_secs,
             _subscriptions: subscriptions,
         }
-    }
-
-    fn apply_preset(&mut self, cfg: TunnelConfig, window: &mut Window, cx: &mut App) {
-        self.trigger_mode = cfg.trigger_mode;
-        self.keepalive_max = cfg.keepalive_max;
-        self.poll_interval_secs = cfg.poll_interval_secs;
-        self.stop_after_misses = cfg.stop_after_misses;
-        self.error = None;
-
-        self.name
-            .update(cx, |s, cx| s.set_value(cfg.name, window, cx));
-        self.subdomain
-            .update(cx, |s, cx| s.set_value(cfg.subdomain, window, cx));
-        self.remote_port.update(cx, |s, cx| {
-            s.set_value(cfg.remote_port.to_string(), window, cx)
-        });
-        self.local_host
-            .update(cx, |s, cx| s.set_value(cfg.local_host, window, cx));
-        self.local_port.update(cx, |s, cx| {
-            s.set_value(cfg.local_port.to_string(), window, cx)
-        });
-        self.sish_host
-            .update(cx, |s, cx| s.set_value(cfg.sish_host, window, cx));
-        self.sish_port.update(cx, |s, cx| {
-            s.set_value(cfg.sish_port.to_string(), window, cx)
-        });
-        self.username
-            .update(cx, |s, cx| s.set_value(cfg.username, window, cx));
-        self.private_key_path
-            .update(cx, |s, cx| s.set_value(cfg.private_key_path, window, cx));
-        self.key_passphrase.update(cx, |s, cx| {
-            s.set_value(cfg.key_passphrase.unwrap_or_default(), window, cx)
-        });
-        self.keepalive_interval_secs.update(cx, |s, cx| {
-            s.set_value(cfg.keepalive_interval_secs.to_string(), window, cx)
-        });
     }
 
     fn preview_url(&self, cx: &App) -> String {
@@ -258,12 +188,7 @@ impl TunnelEditor {
             return Err("Keepalive interval must be at least 1 second".into());
         }
 
-        let passphrase_raw = self.key_passphrase.read(cx).value().to_string();
-        let key_passphrase = if passphrase_raw.is_empty() {
-            None
-        } else {
-            Some(passphrase_raw)
-        };
+        let passphrase = self.key_passphrase.read(cx).value();
 
         let cfg = TunnelConfig {
             id: self.original_id.clone(),
@@ -273,7 +198,7 @@ impl TunnelEditor {
             sish_port,
             username: self.username.read(cx).value().trim().to_string(),
             private_key_path: self.private_key_path.read(cx).value().trim().to_string(),
-            key_passphrase,
+            key_passphrase: (!passphrase.is_empty()).then(|| passphrase.to_string()),
             subdomain: self.subdomain.read(cx).value().trim().to_string(),
             remote_port,
             local_host: self.local_host.read(cx).value().trim().to_string(),
@@ -294,8 +219,7 @@ pub struct SishAppView {
     manager: ManagerHandle,
     config_path: PathBuf,
     snapshot: Arc<AppSnapshot>,
-    #[cfg(target_os = "macos")]
-    login_item: ServiceStatus,
+    autostart: Autostart,
     editing: Option<TunnelEditor>,
     logs_open: bool,
     log_filter_tunnel_id: Option<String>,
@@ -320,10 +244,10 @@ impl SishAppView {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
-        #[cfg(target_os = "macos")]
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
-                view.refresh_login_item(cx);
+                view.autostart = autostart::status();
+                cx.notify();
             }
         })
         .detach();
@@ -352,8 +276,7 @@ impl SishAppView {
             manager,
             config_path,
             snapshot,
-            #[cfg(target_os = "macos")]
-            login_item: autostart::status(),
+            autostart: autostart::status(),
             editing: None,
             logs_open: false,
             log_filter_tunnel_id: None,
@@ -458,73 +381,49 @@ impl SishAppView {
             .is_some_and(|(k, exp)| k == id && Instant::now() < *exp)
     }
 
-    #[cfg(target_os = "macos")]
-    fn refresh_login_item(&mut self, cx: &mut Context<Self>) {
-        self.login_item = autostart::status();
-        let enabled = self.login_item == ServiceStatus::Enabled;
-        if enabled != self.snapshot.config.auto_launch {
-            self.manager.send(ManagerCommand::UpdateAppSettings {
-                auto_launch: Some(enabled),
-                start_minimized: None,
-            });
-        }
-        cx.notify();
-    }
-
     fn render_autostart(&self, cx: &Context<Self>) -> impl IntoElement {
-        let switch = Switch::new("autostart-switch")
-            .small()
-            .label("Autostart")
-            .tooltip("Launch sish-client automatically on login");
+        use gpui_kit::component::{WindowExt as _, notification::Notification};
 
         #[cfg(target_os = "macos")]
-        {
-            use gpui_kit::component::{WindowExt as _, notification::Notification};
-
-            if self.login_item == ServiceStatus::RequiresApproval {
-                return Button::new("approve-autostart")
-                    .small()
-                    .secondary()
-                    .label("Approve Autostart…")
-                    .tooltip("Open Login Items in System Settings to allow sish-client at login")
-                    .on_click(|_, _, _| autostart::open_login_items())
-                    .into_any_element();
-            }
-            if self.login_item == ServiceStatus::NotFound {
-                return switch
-                    .disabled(true)
-                    .label("Autostart unavailable")
-                    .tooltip("Open the installed sish-client.app to manage login items")
-                    .into_any_element();
-            }
-
-            switch
-                .checked(self.login_item == ServiceStatus::Enabled)
-                .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                    let result = autostart::set_enabled(*checked);
-                    this.refresh_login_item(cx);
-                    if let Err(err) = result
-                        && this.login_item != ServiceStatus::RequiresApproval
-                    {
-                        window.push_notification(
-                            Notification::error(format!("Could not change Autostart: {err}")),
-                            cx,
-                        );
-                    }
-                }))
-                .into_any_element()
+        if self.autostart == Autostart::RequiresApproval {
+            return Button::new("approve-autostart")
+                .small()
+                .secondary()
+                .label("Approve Autostart…")
+                .tooltip("Open Login Items in System Settings to allow sish-client at login")
+                .on_click(|_, _, _| autostart::open_login_items())
+                .into_any_element();
         }
 
-        #[cfg(not(target_os = "macos"))]
+        let switch = Switch::new("autostart-switch").small();
+        if let Autostart::Unavailable(reason) = self.autostart {
+            return switch
+                .disabled(true)
+                .label("Autostart unavailable")
+                .tooltip(reason)
+                .into_any_element();
+        }
+
         switch
-            .checked(self.snapshot.config.auto_launch)
-            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                this.manager.send(ManagerCommand::UpdateAppSettings {
-                    auto_launch: Some(*checked),
-                    start_minimized: None,
-                });
+            .label("Autostart")
+            .tooltip("Launch sish-client automatically on login")
+            .checked(self.autostart == Autostart::Enabled)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                let result = autostart::set_enabled(*checked);
+                this.autostart = autostart::status();
                 cx.notify();
+                #[cfg(target_os = "macos")]
+                if this.autostart == Autostart::RequiresApproval {
+                    return;
+                }
+                if let Err(err) = result {
+                    window.push_notification(
+                        Notification::error(format!("Could not change Autostart: {err}")),
+                        cx,
+                    );
+                }
             }))
+            .into_any_element()
     }
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1210,12 +1109,11 @@ impl SishAppView {
                                         .xsmall()
                                         .label("Preset: T3 Code")
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(ed) = this.editing.as_mut() {
-                                                let mut preset = TunnelConfig::example_t3_preset();
-                                                preset.enabled = true;
-                                                ed.apply_preset(preset, window, cx);
-                                                cx.notify();
-                                            }
+                                            this.open_new_editor(
+                                                TunnelConfig::example_t3_preset(),
+                                                window,
+                                                cx,
+                                            );
                                         })),
                                 )
                             })

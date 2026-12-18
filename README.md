@@ -58,7 +58,7 @@ Download prebuilt binaries from [**GitHub Releases**](https://github.com/marknef
 
 Copy **`sish-client.app`** from the DMG or ZIP to `/Applications` or `~/Applications` and open the installed copy. Keep only one copy installed. The app is ad-hoc signed, so Gatekeeper may prompt on first launch. A [Homebrew cask](packaging/homebrew/sish-client.rb) is also available.
 
-- **Autostart** registers the app for the current user with [SMAppService.mainApp](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp). The switch reflects macOS status. Editing `auto_launch` in the config does not register the app.
+- **Autostart** registers the app for the current user with [SMAppService.mainApp](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp). The switch is available before the first registration. Running a bare executable without an app bundle disables the switch.
 - If macOS requires approval, click **Approve Autostart…** to open **System Settings → General → Login Items**. Allow sish-client under **Open at Login**. Returning to the window refreshes its status.
 - At login, only the menu bar icon appears. Opening the app in Finder shows the window. Closing the window keeps tunnels running. **Quit** stops the app until you open it again or log in with Autostart enabled. There is no Dock icon.
 
@@ -82,6 +82,8 @@ To let a package manager handle upgrades instead of the built-in updater / Spark
 
 ## Configuration
 
+Use **Autostart** in the app to change the system login item. Older `auto_launch` entries are ignored and dropped the next time the config is saved. The `start_minimized` setting still controls window visibility on manual launch.
+
 Stored as TOML:
 - **Windows:** `%APPDATA%\sish-client\config.toml`
 - **macOS:** `~/Library/Application Support/sish-client/config.toml`
@@ -91,8 +93,7 @@ Example `config.toml`:
 
 ```toml
 start_minimized = false
-auto_launch = true
-dark_mode = true
+auto_update = true
 
 [[tunnels]]
 id = "t3-workstation"
