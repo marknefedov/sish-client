@@ -523,9 +523,8 @@ impl TunnelManager {
                                     update.version
                                 ),
                             });
-                            let _ = tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Available(
-                                update,
-                            )));
+                            let _ =
+                                tx.send(WorkerEvent::UpdateStatus(UpdateStatus::Available(update)));
                         }
                         Err(err) => {
                             let msg = format!("Update failed: {err:#}");
@@ -1101,7 +1100,15 @@ async fn run_tunnel_worker(
                     None,
                     None,
                 );
-                if sleep_backoff(retry_in, &mut cancel_rx, &mut last_tick, wake_threshold, &mut attempt).await {
+                if sleep_backoff(
+                    retry_in,
+                    &mut cancel_rx,
+                    &mut last_tick,
+                    wake_threshold,
+                    &mut attempt,
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -1147,9 +1154,20 @@ async fn run_tunnel_worker(
                     &worker_tx,
                     &cfg,
                     LogLevel::Warn,
-                    format!("{} — retrying in {retry_in}s (attempt #{attempt})", err.message),
+                    format!(
+                        "{} — retrying in {retry_in}s (attempt #{attempt})",
+                        err.message
+                    ),
                 );
-                if sleep_backoff(retry_in, &mut cancel_rx, &mut last_tick, wake_threshold, &mut attempt).await {
+                if sleep_backoff(
+                    retry_in,
+                    &mut cancel_rx,
+                    &mut last_tick,
+                    wake_threshold,
+                    &mut attempt,
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -1280,18 +1298,37 @@ mod tests {
 
     #[test]
     fn backoff_progression_doubles_and_caps_at_30s() {
-        assert_eq!([1, 2, 3, 4, 5, 100].map(backoff_secs_for_attempt), [3, 6, 12, 24, 30, 30]);
+        assert_eq!(
+            [1, 2, 3, 4, 5, 100].map(backoff_secs_for_attempt),
+            [3, 6, 12, 24, 30, 30]
+        );
     }
 
     #[test]
     fn sleep_wake_jump_detection_triggers_past_threshold() {
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let threshold = Duration::from_secs(23);
-        assert!(!is_sleep_wake_jump(base, base + Duration::from_secs(3), threshold));
-        assert!(!is_sleep_wake_jump(base, base + Duration::from_secs(23), threshold));
-        assert!(is_sleep_wake_jump(base, base + Duration::from_secs(24), threshold));
+        assert!(!is_sleep_wake_jump(
+            base,
+            base + Duration::from_secs(3),
+            threshold
+        ));
+        assert!(!is_sleep_wake_jump(
+            base,
+            base + Duration::from_secs(23),
+            threshold
+        ));
+        assert!(is_sleep_wake_jump(
+            base,
+            base + Duration::from_secs(24),
+            threshold
+        ));
         // Clock going backwards should not trigger wake jump
-        assert!(!is_sleep_wake_jump(base + Duration::from_secs(10), base, threshold));
+        assert!(!is_sleep_wake_jump(
+            base + Duration::from_secs(10),
+            base,
+            threshold
+        ));
     }
 
     #[tokio::test]
@@ -1312,7 +1349,10 @@ mod tests {
         predicate: impl Fn(&AppSnapshot) -> bool,
     ) -> Arc<AppSnapshot> {
         tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|s| predicate(s)))
-            .await.expect("snapshot timeout").expect("manager stopped").clone()
+            .await
+            .expect("snapshot timeout")
+            .expect("manager stopped")
+            .clone()
     }
 
     #[tokio::test]
@@ -1373,7 +1413,8 @@ mod tests {
         wait_for_snapshot(&mut handle.snapshot_rx, |s| s.logs.is_empty()).await;
 
         handle.send(ManagerCommand::DeleteTunnel(tunnel_id.clone()));
-        let snap = wait_for_snapshot(&mut handle.snapshot_rx, |s| s.config.tunnels.is_empty()).await;
+        let snap =
+            wait_for_snapshot(&mut handle.snapshot_rx, |s| s.config.tunnels.is_empty()).await;
         assert!(!snap.runtimes.contains_key(&tunnel_id));
 
         let persisted = load_config_from(&cfg_path).expect("persisted config after delete");

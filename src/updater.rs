@@ -83,12 +83,9 @@ pub fn detect_auto_update_disabled(
     config_dir: Option<&Path>,
 ) -> Option<AutoUpdateDisableReason> {
     let exe_path = std::env::current_exe().ok();
-    detect_auto_update_disabled_with(
-        config_auto_update,
-        exe_path.as_deref(),
-        config_dir,
-        |key| std::env::var(key).ok(),
-    )
+    detect_auto_update_disabled_with(config_auto_update, exe_path.as_deref(), config_dir, |key| {
+        std::env::var(key).ok()
+    })
 }
 
 fn detect_auto_update_disabled_with<F>(
@@ -135,7 +132,10 @@ where
 }
 
 fn is_scoop_path(path: &Path) -> bool {
-    let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     normalized.contains("/scoop/apps/")
 }
 
@@ -206,7 +206,10 @@ pub async fn check_github_release() -> Result<Option<AvailableUpdate>> {
         release
             .assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("sish-client-windows-x64-setup.exe"))
+            .find(|a| {
+                a.name
+                    .eq_ignore_ascii_case("sish-client-windows-x64-setup.exe")
+            })
             .or_else(|| {
                 release
                     .assets
@@ -312,9 +315,7 @@ pub async fn download_and_install_update(update: &AvailableUpdate) -> Result<boo
 
         let actual_hash = sha256_hex(&installer_bytes);
         if actual_hash != expected_hash {
-            bail!(
-                "SHA-256 mismatch for {asset_name}: expected {expected_hash}, got {actual_hash}"
-            );
+            bail!("SHA-256 mismatch for {asset_name}: expected {expected_hash}, got {actual_hash}");
         }
 
         let staging_dir = std::env::temp_dir().join("sish-client-update");
@@ -431,11 +432,16 @@ mod tests {
     #[test]
     fn env_vars_disable_auto_updates() {
         for &var in DISABLE_AUTO_UPDATE_ENV_VARS {
-            let reason = detect_auto_update_disabled_with(true, None, None, |k| (k == var).then(|| "1".into()));
+            let reason = detect_auto_update_disabled_with(true, None, None, |k| {
+                (k == var).then(|| "1".into())
+            });
             assert_eq!(reason, Some(AutoUpdateDisableReason::EnvVar(var)));
         }
         for value in ["0", "false"] {
-            assert_eq!(detect_auto_update_disabled_with(true, None, None, |_| Some(value.into())), None);
+            assert_eq!(
+                detect_auto_update_disabled_with(true, None, None, |_| Some(value.into())),
+                None
+            );
         }
     }
 

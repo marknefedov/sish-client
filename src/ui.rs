@@ -163,16 +163,19 @@ impl TunnelEditor {
             .update(cx, |s, cx| s.set_value(cfg.name, window, cx));
         self.subdomain
             .update(cx, |s, cx| s.set_value(cfg.subdomain, window, cx));
-        self.remote_port
-            .update(cx, |s, cx| s.set_value(cfg.remote_port.to_string(), window, cx));
+        self.remote_port.update(cx, |s, cx| {
+            s.set_value(cfg.remote_port.to_string(), window, cx)
+        });
         self.local_host
             .update(cx, |s, cx| s.set_value(cfg.local_host, window, cx));
-        self.local_port
-            .update(cx, |s, cx| s.set_value(cfg.local_port.to_string(), window, cx));
+        self.local_port.update(cx, |s, cx| {
+            s.set_value(cfg.local_port.to_string(), window, cx)
+        });
         self.sish_host
             .update(cx, |s, cx| s.set_value(cfg.sish_host, window, cx));
-        self.sish_port
-            .update(cx, |s, cx| s.set_value(cfg.sish_port.to_string(), window, cx));
+        self.sish_port.update(cx, |s, cx| {
+            s.set_value(cfg.sish_port.to_string(), window, cx)
+        });
         self.username
             .update(cx, |s, cx| s.set_value(cfg.username, window, cx));
         self.private_key_path
@@ -356,12 +359,19 @@ impl SishAppView {
                 *feedback = None;
             }
         }
-        let connected = self.snapshot.runtimes.values().any(|rt| rt.connected_since.is_some());
+        let connected = self
+            .snapshot
+            .runtimes
+            .values()
+            .any(|rt| rt.connected_since.is_some());
         let next = [
             connected.then(|| now + Duration::from_secs(1)),
             self.copied_feedback.as_ref().map(|(_, until)| *until),
             self.confirm_delete.as_ref().map(|(_, until)| *until),
-        ].into_iter().flatten().min();
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let Some(next) = next else {
             self.refresh = None;
             return;
@@ -382,7 +392,12 @@ impl SishAppView {
         ));
     }
 
-    fn open_new_editor(&mut self, mut cfg: TunnelConfig, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_editor(
+        &mut self,
+        mut cfg: TunnelConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cfg.enabled = true;
         self.editing = Some(TunnelEditor::from_config(cfg, true, window, cx));
         cx.notify();
@@ -399,7 +414,8 @@ impl SishAppView {
         };
         match editor.build_config(cx) {
             Ok(cfg) => {
-                self.manager.send(ManagerCommand::UpsertTunnel(Box::new(cfg)));
+                self.manager
+                    .send(ManagerCommand::UpsertTunnel(Box::new(cfg)));
                 self.editing = None;
                 cx.notify();
             }
@@ -503,12 +519,7 @@ impl SishAppView {
                                             .bg(status_dot.opacity(0.14))
                                             .border_1()
                                             .border_color(status_dot.opacity(0.32))
-                                            .child(
-                                                div()
-                                                    .size(px(7.))
-                                                    .rounded_full()
-                                                    .bg(status_dot),
-                                            )
+                                            .child(div().size(px(7.)).rounded_full().bg(status_dot))
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -828,14 +839,16 @@ impl SishAppView {
                                     .border_color(status_color.opacity(0.30))
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if matches!(
-                                        phase,
-                                        TunnelPhase::WaitingForPort | TunnelPhase::Disabled
-                                    ) {
-                                        theme.muted_foreground
-                                    } else {
-                                        status_color
-                                    })
+                                    .text_color(
+                                        if matches!(
+                                            phase,
+                                            TunnelPhase::WaitingForPort | TunnelPhase::Disabled
+                                        ) {
+                                            theme.muted_foreground
+                                        } else {
+                                            status_color
+                                        },
+                                    )
                                     .whitespace_nowrap()
                                     .child(phase.short_label()),
                             )
@@ -891,16 +904,8 @@ impl SishAppView {
                                             .text_color(theme.foreground)
                                             .child(public_url.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .text_color(theme.muted_foreground)
-                                            .child("→"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(theme.foreground)
-                                            .child(local_addr),
-                                    ),
+                                    .child(div().text_color(theme.muted_foreground).child("→"))
+                                    .child(div().text_color(theme.foreground).child(local_addr)),
                             )
                             .child(
                                 div()
@@ -948,22 +953,19 @@ impl SishAppView {
                                     }),
                             )
                             .child(
-                                Button::new(SharedString::from(format!(
-                                    "reconnect-{}",
-                                    tunnel.id
-                                )))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::RefreshCw)
-                                .tooltip("Reconnect tunnel")
-                                .disabled(!tunnel.enabled)
-                                .on_click(cx.listener({
-                                    let id = tunnel_id.clone();
-                                    move |this, _, _, _| {
-                                        this.manager
-                                            .send(ManagerCommand::ReconnectTunnel(id.clone()));
-                                    }
-                                })),
+                                Button::new(SharedString::from(format!("reconnect-{}", tunnel.id)))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip("Reconnect tunnel")
+                                    .disabled(!tunnel.enabled)
+                                    .on_click(cx.listener({
+                                        let id = tunnel_id.clone();
+                                        move |this, _, _, _| {
+                                            this.manager
+                                                .send(ManagerCommand::ReconnectTunnel(id.clone()));
+                                        }
+                                    })),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("edit-{}", tunnel.id)))
@@ -1073,10 +1075,13 @@ impl SishAppView {
                                 .outline()
                                 .xsmall()
                                 .label("Reset Host Key")
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.manager
-                                        .send(ManagerCommand::ResetKnownHost(reset_addr.clone()));
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, _| {
+                                        this.manager.send(ManagerCommand::ResetKnownHost(
+                                            reset_addr.clone(),
+                                        ));
+                                    },
+                                )),
                             )
                         }),
                 )
@@ -1504,16 +1509,18 @@ impl SishAppView {
                                         .xsmall()
                                         .map(|b| if active { b.secondary() } else { b.ghost() })
                                         .label(t.name.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.log_filter_tunnel_id.as_deref()
-                                                == Some(id.as_str())
-                                            {
-                                                this.log_filter_tunnel_id = None;
-                                            } else {
-                                                this.log_filter_tunnel_id = Some(id.clone());
-                                            }
-                                            cx.notify();
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if this.log_filter_tunnel_id.as_deref()
+                                                    == Some(id.as_str())
+                                                {
+                                                    this.log_filter_tunnel_id = None;
+                                                } else {
+                                                    this.log_filter_tunnel_id = Some(id.clone());
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
                                     }))
                             }),
                     )

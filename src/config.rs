@@ -265,7 +265,9 @@ pub fn save_config_to(cfg: &AppConfig, path: &Path) -> Result<()> {
 
 pub fn expand_tilde(path: &str) -> PathBuf {
     let trimmed = path.trim();
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
         && let Some(home) = dirs::home_dir()
     {
         return home.join(rest);
