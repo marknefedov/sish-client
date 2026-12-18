@@ -38,11 +38,8 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
 
-      - name: Clippy lints
-        run: mbx clippy --all-targets --locked -- -D warnings
+      - name: Check release build with Clippy
+        run: mbx clippy --release --all-targets --locked -- -D warnings
 
       - name: Run unit tests
         run: mbx test --locked
-
-      - name: Check release build
-        run: mbx check --release --locked
